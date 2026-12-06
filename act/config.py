@@ -14,9 +14,10 @@ PROVIDERS = {
         "max_concurrent": 1,               # at most 1 browser on this provider at a time
     },
     "tunebox": {
-        "adapter": "browser",              # stage 5 switches this to "api"
+        "adapter": "api",                  # has a partner API: no browser, no CAPTCHA
         "base_url": os.environ.get("TUNEBOX_URL", "http://127.0.0.1:8002"),
         "plan_label": "Individual - $10.99/mo",
+        "api_plan": "individual",
         "max_concurrent": 2,
     },
 }

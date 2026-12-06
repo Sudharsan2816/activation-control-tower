@@ -1,6 +1,7 @@
 """Small command line for the demo.
 
   python -m act.cli new-account "Priya" streamly    # member + account (alias, password, card in vault)
+  python -m act.cli add-account 1 tunebox           # same member, another provider
   python -m act.cli activate 1                      # create (or find) the activation job for account 1
   python -m act.cli cancel 1 --policy accept_offer  # cancel; policy for the retention offer
   python -m act.cli cancel 1 --fresh-session        # don't use the saved login (for the before/after demo)
@@ -16,6 +17,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="act.cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("new-account"); p.add_argument("name"); p.add_argument("provider")
+    p = sub.add_parser("add-account"); p.add_argument("member_id", type=int); p.add_argument("provider")
     p = sub.add_parser("activate"); p.add_argument("account_id", type=int); p.add_argument("--request-id", default="1")
     p = sub.add_parser("cancel"); p.add_argument("account_id", type=int); p.add_argument("--request-id", default="1")
     p.add_argument("--policy", choices=["cancel", "accept_offer"], default="cancel")
@@ -33,6 +35,10 @@ def main() -> None:
             # Print the vault NAMES, never the values.
             print(f"member {member_id}, account {account_id}, alias {row['email_alias']}, "
                   f"secrets {row['password_secret']} {row['card_secret']}")
+        elif args.cmd == "add-account":
+            account_id = accounts.create_provider_account(conn, args.member_id, args.provider)
+            row = conn.execute("SELECT * FROM provider_accounts WHERE id = ?", (account_id,)).fetchone()
+            print(f"member {args.member_id}, account {account_id}, alias {row['email_alias']}")
         elif args.cmd == "activate":
             job, created = jobs.create_job(conn, args.account_id, "activate", args.request_id)
             print(f"{'created' if created else 'ALREADY EXISTS, not created again'}: job {job['id']} "

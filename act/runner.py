@@ -12,8 +12,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from act import db, flows, handoff, jobs
-from act.config import SESSION_DIR
+from act import db, flows, handoff, jobs, partner
+from act.config import PROVIDERS, SESSION_DIR
 
 log = logging.getLogger("act.runner")
 MAX_HANDOFFS = 3  # a signup wall then a login wall is normal; 3 walls in one job is not
@@ -69,9 +69,42 @@ def run_with_handoffs(run: flows.Run, job, account) -> str:
     raise flows.PermanentError(f"more than {MAX_HANDOFFS} CAPTCHA walls in one job")
 
 
+def run_api_job(job, account) -> None:
+    """Partner-API path: same job table, same retries, no browser at all."""
+    with db.open_db() as conn:
+        attempt_id = conn.execute(
+            "INSERT INTO job_attempts (job_id, provider, action, session_kind) VALUES (?, ?, ?, 'api')",
+            (job["id"], account["provider"], job["action"])).lastrowid
+    jlog(job, "start action=%s provider=%s attempt=%d/%d via PARTNER API", job["action"],
+         account["provider"], job["attempts"], job["max_attempts"])
+    outcome = "failed"
+    try:
+        final_status = partner.ACTIONS[job["action"]](job, account)
+    except flows.PermanentError as exc:
+        with db.open_db() as conn:
+            jobs.mark(conn, job["id"], "failed", str(exc))
+        jlog(job, "FAILED (permanent): %s", exc)
+    except Exception as exc:
+        with db.open_db() as conn:
+            outcome = jobs.schedule_retry(conn, job, f"{type(exc).__name__}: {exc}"[:500])
+        jlog(job, "%s after error: %s", outcome.upper(), exc)
+    else:
+        outcome = "succeeded"
+        with db.open_db() as conn:
+            conn.execute("UPDATE provider_accounts SET status = ? WHERE id = ?", (final_status, account["id"]))
+            jobs.mark(conn, job["id"], "succeeded", result=final_status)
+        jlog(job, "SUCCEEDED via partner API: provider status '%s'", final_status)
+    finally:
+        with db.open_db() as conn:
+            conn.execute("UPDATE job_attempts SET outcome = ?, finished_at = datetime('now') WHERE id = ?",
+                         (outcome, attempt_id))
+
+
 def run_job(job) -> None:
     with db.open_db() as conn:
         account = conn.execute("SELECT * FROM provider_accounts WHERE id = ?", (job["account_id"],)).fetchone()
+    if PROVIDERS[account["provider"]]["adapter"] == "api":
+        return run_api_job(job, account)
     options = json.loads(job["options"] or "{}")
     state_path = None if options.get("fresh_session") else saved_session(account["id"])
     session_kind = "reused" if state_path else "new"

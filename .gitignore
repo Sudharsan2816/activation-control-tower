@@ -4,3 +4,6 @@ __pycache__/
 data/
 dev.env
 test-results/
+dev.env.bak
+*.env
+!dev.env.example
