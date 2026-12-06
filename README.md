@@ -40,7 +40,9 @@ Average time for a person to solve a hand-off: ~8 s. (Tiny sample: a demo, not a
 ```
 providers/          the FAKE providers (FastAPI): signup -> code -> plan -> card -> active,
                     login, cancel + retention offer, admin CAPTCHA switches, partner API
-act/server.py       control tower web app: code webhook, hand-off queue + live view, dashboard
+act/server.py       control tower web app: code webhook, hand-off queue + live view
+act/members.py      operator page: add members, Activate / Cancel buttons, CAPTCHA switches
+act/ui.py           shared layout and styles for all pages
 act/runner.py       takes jobs, runs the browser or API adapter, retries, hand-offs, saves sessions
 act/flows.py        Playwright flows (state-driven): activate, cancel
 act/partner.py      partner-API adapter
@@ -55,12 +57,13 @@ act/dashboard.py    success rate, CAPTCHA rate, hand-off times, per-job traces
 
 ```bash
 bash scripts/setup.sh      # venv, packages, Chromium, dev.env with random secrets
-bash scripts/demo.sh       # the 3-minute demo, step by step (press Enter)
+bash scripts/start.sh      # control tower UI, both fake providers and the robot (runner)
+#   open http://127.0.0.1:8000/  -> Members & jobs: add a member, Activate / Cancel,
+#   toggle the CAPTCHA switches; Hand-offs: solve a wall in the live view; Dashboard: the numbers
 bash scripts/stop.sh
-pytest -q                  # 18 tests
+bash scripts/demo.sh       # (alternative) the scripted 3-minute demo in the terminal
+pytest -q                  # 19 tests
 ```
-Pages: dashboard http://127.0.0.1:8000/ · hand-offs http://127.0.0.1:8000/handoffs ·
-Streamly admin http://127.0.0.1:8001/admin · Tunebox admin http://127.0.0.1:8002/admin
 
 ## Honest limits (what I'd change for production)
 

@@ -22,13 +22,11 @@ while True:
 PY
 }
 
-echo "Preparing (clean start, servers, runner, one existing member)..."
+echo "Preparing (clean start, servers + robot, one existing member)..."
 bash scripts/stop.sh > /dev/null
 rm -rf data
 bash scripts/start.sh > /dev/null
 source scripts/env.sh
-python -m act.runner > data/logs/runner.log 2>&1 &
-echo $! >> data/pids
 switch '{"captcha_signup": false, "captcha_login": false}'
 python -m act.cli new-account "Arun" streamly > /dev/null      # account 1: active before the demo
 python -m act.cli activate 1 > /dev/null

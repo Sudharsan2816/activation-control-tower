@@ -10,7 +10,9 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
-from act import dashboard, db, handoff, inbox
+from html import escape
+
+from act import dashboard, db, handoff, inbox, members, ui
 
 log = logging.getLogger("act.inbox")
 
@@ -22,7 +24,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Activation Control Tower", lifespan=lifespan)
-app.include_router(dashboard.router)  # "/" dashboard, "/jobs/{id}" trace, "/screenshots/..."
+app.include_router(dashboard.router)  # "/" dashboard, "/jobs/{id}", "/codes", "/screenshots/..."
+app.include_router(members.router)    # "/members" + the buttons that create jobs
 
 
 @app.post("/webhooks/email")
@@ -86,34 +89,39 @@ def load_handoff(conn, handoff_id: int):
 def handoff_queue():
     with db.open_db() as conn:
         rows = conn.execute(
-            "SELECT h.*, a.provider FROM handoffs h JOIN jobs j ON j.id = h.job_id"
-            " JOIN provider_accounts a ON a.id = j.account_id ORDER BY h.id DESC LIMIT 30").fetchall()
-    items = "".join(
-        f"<tr><td>{r['id']}</td><td>{r['provider']}</td><td>{r['step']}</td><td>{r['status']}</td>"
-        f"<td>{r['created_at']}</td><td>{r['resolved_at'] or ''}</td>"
-        f"<td>{'<a href=/handoffs/%d>open live view</a>' % r['id'] if r['status'] == 'open' else ''}</td></tr>"
-        for r in rows)
-    return f"""<!doctype html><meta charset=utf-8><title>Hand-off queue</title>
-<meta http-equiv="refresh" content="3">
-<style>body{{font-family:system-ui;margin:30px}} td,th{{border:1px solid #ccc;padding:4px 8px}}</style>
-<h1>Hand-off queue</h1><p>Jobs waiting for a person. Refreshes every 3 s.</p>
-<table><tr><th>#</th><th>provider</th><th>step</th><th>status</th><th>opened</th><th>closed</th><th></th></tr>
-{items}</table>"""
+            "SELECT h.*, a.provider, m.full_name FROM handoffs h JOIN jobs j ON j.id = h.job_id"
+            " JOIN provider_accounts a ON a.id = j.account_id JOIN members m ON m.id = a.member_id"
+            " ORDER BY h.id DESC LIMIT 30").fetchall()
+    def took(r):
+        if r["status"] != "resolved":
+            return ""
+        with db.open_db() as conn:
+            s = conn.execute("SELECT (julianday(?) - julianday(?)) * 86400", (r["resolved_at"], r["created_at"])).fetchone()[0]
+        return f"{s:.0f} s"
+    items = [[f"#{r['id']}", escape(r["full_name"]), r["provider"], f"CAPTCHA at {r['step']}", ui.pill(r["status"]),
+              r["created_at"][11:], took(r),
+              f'<a class="btn primary" href="/handoffs/{r["id"]}">Open live view</a>' if r["status"] == "open" else
+              f'<a href="/jobs/{r["job_id"]}">job</a>'] for r in rows]
+    body = f"""<h1>Hand-off queue</h1>
+<p class="sub">Jobs paused at a CAPTCHA, waiting for a person. The robot never reads or solves the challenge.</p>
+{ui.table(["#", "member", "provider", "reason", "status", "opened (UTC)", "time to solve", ""], items,
+          "no hand-offs yet")}"""
+    return ui.layout("Hand-offs", body, active="/handoffs", refresh=3)
 
 
 @app.get("/handoffs/{handoff_id}", response_class=HTMLResponse)
 def live_view(handoff_id: int):
     with db.open_db() as conn:
         h = load_handoff(conn, handoff_id)
-    return f"""<!doctype html><meta charset=utf-8><title>Live view #{handoff_id}</title>
-<style>body{{font-family:system-ui;margin:30px}} img{{max-width:100%;border:2px solid #444;cursor:crosshair}}
- button,input{{font-size:16px;padding:6px;margin:6px 6px 0 0}} #status{{font-weight:bold}}</style>
-<h1>Hand-off #{handoff_id}: {h['provider']} CAPTCHA at {h['step']}</h1>
-<p>The robot has stopped. Click on the page image below as if it were the real page.
-To type: click the box in the image first, then use the text box here.</p>
-<p id="status">Waiting for you...</p>
-<img id="screen" src="/handoffs/{handoff_id}/screen.png" alt="live page">
-<div><input id="text" placeholder="text to type"><button onclick="sendText()">Send text</button>
+    body = f"""<p><a href="/handoffs">&larr; hand-off queue</a></p>
+<h1>Live view #{handoff_id}: {h['provider']} CAPTCHA at {h['step']}</h1>
+<p class="sub">The robot has stopped with this page open. Click on the picture as if it were the real page.
+To type: click the box in the picture first, then use the text box below.</p>
+<p><span id="status" class="pill p-amber">Waiting for you</span></p>
+<img id="screen" src="/handoffs/{handoff_id}/screen.png" alt="live page"
+     style="max-width:100%;border:2px solid #111827;border-radius:8px;cursor:crosshair">
+<div class="row" style="margin-top:10px"><input type="text" id="text" placeholder="text to type">
+<button class="primary" onclick="sendText()">Send text</button>
 <button onclick="sendKey('Enter')">Enter</button><button onclick="sendKey('Backspace')">Backspace</button></div>
 <script>
 const img = document.getElementById("screen");
@@ -122,7 +130,7 @@ function post(ev) {{
     headers: {{"content-type": "application/json"}}, body: JSON.stringify(ev)}});
 }}
 img.addEventListener("click", e => {{
-  // The image may be shown smaller than the real page: scale the click back to page pixels.
+  // The picture may be shown smaller than the real page: scale the click back to page pixels.
   const r = img.getBoundingClientRect();
   post({{kind: "click", x: (e.clientX - r.left) * img.naturalWidth / r.width,
                         y: (e.clientY - r.top) * img.naturalHeight / r.height}});
@@ -133,12 +141,14 @@ const timer = setInterval(async () => {{
   img.src = "/handoffs/{handoff_id}/screen.png?t=" + Date.now();
   const s = await (await fetch("/handoffs/{handoff_id}/status")).json();
   if (s.status !== "open") {{
-    document.getElementById("status").textContent =
-      s.status === "resolved" ? "Solved. The robot has taken over again." : "This hand-off expired.";
+    const el = document.getElementById("status");
+    el.textContent = s.status === "resolved" ? "Solved. The robot has taken over again." : "This hand-off expired.";
+    el.className = "pill " + (s.status === "resolved" ? "p-green" : "p-red");
     clearInterval(timer);
   }}
 }}, 1000);
 </script>"""
+    return ui.layout(f"Live view #{handoff_id}", body, active="/handoffs")
 
 
 @app.get("/handoffs/{handoff_id}/screen.png")
