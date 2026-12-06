@@ -68,3 +68,9 @@ def test_a_code_is_claimed_by_exactly_one_job(client):
         first = inbox.claim_code(conn, "job0", "m1.streamly@alias.test", "2000-01-01")
         second = inbox.claim_code(conn, "job1", "m1.streamly@alias.test", "2000-01-01")
     assert first == "482913" and second is None
+
+
+def test_screenshot_route_refuses_path_tricks(client):
+    assert client.get("/screenshots/..%2F..%2Fdev.env/01-x.png").status_code in (400, 404)
+    assert client.get("/screenshots/00000000-0000-0000-0000-000000000000/../../x.png").status_code in (400, 404)
+    assert client.get("/").status_code == 200   # the dashboard renders on an empty database

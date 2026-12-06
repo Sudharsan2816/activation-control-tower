@@ -15,8 +15,8 @@ Built by Sudharsan V S, with Claude as a pair programmer.
 ## Status
 - [x] Stage 1: fake providers (Streamly, Tunebox) with CAPTCHA switches and a partner API; control tower schema
 - [x] Stage 2: job runner, signed verification-code webhook, idempotent jobs, vault
-- [ ] Stage 3: CAPTCHA detection -> pause -> live-view hand-off -> resume
-- [ ] Stage 4: session reuse, per-provider limits, CAPTCHA metrics dashboard
+- [x] Stage 3: CAPTCHA detection -> pause -> live-view hand-off -> resume
+- [x] Stage 4: session reuse, per-provider limits, CAPTCHA metrics dashboard
 - [ ] Stage 5: partner-API adapter, demo script
 
 ## Run (Linux)

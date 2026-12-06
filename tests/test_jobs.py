@@ -57,3 +57,22 @@ def test_vault_encrypts_and_never_prints(conn):
     assert secret.reveal() not in f"{secret} {secret!r}"       # printing shows the name only
     # asking for the same member's streamly account again returns the same account
     assert accounts.create_provider_account(conn, row["member_id"], "streamly") == acct
+
+
+def test_provider_limit_is_respected(conn):
+    member = accounts.create_member(conn, "M Two")
+    a1 = make_account(conn)
+    a2 = accounts.create_provider_account(conn, member, "streamly")
+    jobs.create_job(conn, a1, "activate")
+    jobs.create_job(conn, a2, "activate")
+    first = jobs.claim_next(conn, limits={"streamly": 1})
+    assert first is not None
+    assert jobs.claim_next(conn, limits={"streamly": 1}) is None   # streamly is at its limit
+    jobs.mark(conn, first["id"], "succeeded")
+    assert jobs.claim_next(conn, limits={"streamly": 1}) is not None  # a slot freed up
+
+
+def test_cancel_job_keeps_its_options(conn):
+    acct = make_account(conn)
+    job, _ = jobs.create_job(conn, acct, "cancel", "c1", {"retention": "accept_offer"})
+    assert '"accept_offer"' in job["options"]

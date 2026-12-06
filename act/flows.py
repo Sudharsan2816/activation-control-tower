@@ -8,27 +8,14 @@ Two ideas:
    retry after a crash never creates a second account and never pays twice.
 """
 import json
-import os
 from contextlib import contextmanager
-from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.sync_api import Page
 
 from act import db, inbox, jobs, vault
+from act.config import PROVIDERS, SCREENSHOT_DIR
 
-PROVIDERS = {
-    "streamly": {
-        "base_url": os.environ.get("STREAMLY_URL", "http://127.0.0.1:8001"),
-        "plan_label": "Basic with ads - $7.99/mo",
-    },
-    "tunebox": {
-        "base_url": os.environ.get("TUNEBOX_URL", "http://127.0.0.1:8002"),
-        "plan_label": "Individual - $10.99/mo",
-    },
-}
-
-SCREENSHOT_DIR = Path(os.environ.get("ACT_DATA_DIR", "data")) / "screenshots"
 MAX_STATE_STEPS = 5  # never loop forever on an account state we don't understand
 
 
@@ -48,12 +35,20 @@ class NeedsHuman(Exception):
         self.where = where  # 'signup' | 'login'
 
 
+def secret_fields(page: Page) -> list:
+    """Inputs that must be blacked out in every screenshot and live-view frame."""
+    return [page.locator("input[type=password]"), page.locator("#card_number"), page.locator("#cvc")]
+
+
 class Run:
     """Everything one job attempt needs: the page, the job, the account, the config."""
 
-    def __init__(self, job, account, page: Page):
+    def __init__(self, job, account, page: Page, session_kind: str = "new"):
         self.job, self.account, self.page = job, account, page
         self.cfg = PROVIDERS[account["provider"]]
+        self.options = json.loads(job["options"] or "{}")  # e.g. {"retention": "accept_offer"}
+        self.session_kind = session_kind  # 'new' = fresh browser, 'reused' = saved login loaded
+        self.captcha_walls = 0
         self.shots = 0
 
     def url(self, path: str) -> str:
@@ -71,9 +66,7 @@ class Run:
         self.shots += 1
         path = SCREENSHOT_DIR / self.job["id"] / f"{self.shots:02d}-{label}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
-        p = self.page
-        self.page.screenshot(path=str(path), full_page=True, mask=[
-            p.locator("input[type=password]"), p.locator("#card_number"), p.locator("#cvc")])
+        self.page.screenshot(path=str(path), full_page=True, mask=secret_fields(self.page))
         return str(path)
 
     @contextmanager
@@ -103,9 +96,14 @@ class Run:
 
 # ---------- small helpers ----------
 
+def wall_visible(page: Page) -> bool:
+    """Is a CAPTCHA wall on screen? We look for it; we never try to read or solve it."""
+    wall = page.locator("#captcha-wall").or_(page.get_by_role("heading", name="Security check"))
+    return wall.count() > 0
+
+
 def check_captcha(run: Run, where: str) -> None:
-    wall = run.page.locator("#captcha-wall").or_(run.page.get_by_role("heading", name="Security check"))
-    if wall.count() > 0:
+    if wall_visible(run.page):
         raise NeedsHuman(where)
 
 
@@ -209,11 +207,11 @@ def pay(run: Run) -> None:
 NEXT_STEP = {"pending_verification": enter_code, "needs_plan": choose_plan, "needs_payment": pay}
 
 
-def activate(run: Run) -> None:
+def activate(run: Run) -> str:
     status = signup_or_login(run)
     for _ in range(MAX_STATE_STEPS):
         if status == "active":
-            return
+            return status
         step = NEXT_STEP.get(status)
         if step is None:
             raise PermanentError(f"unexpected account status '{status}'")
@@ -222,4 +220,40 @@ def activate(run: Run) -> None:
     raise PermanentError(f"account not active after {MAX_STATE_STEPS} steps (status '{status}')")
 
 
-ACTIONS = {"activate": activate}  # 'cancel' arrives in stage 4 (with session reuse)
+def open_account(run: Run) -> str:
+    """Go to the account page. With a saved session this needs NO login (so no login CAPTCHA)."""
+    with run.step("open_account"):
+        run.page.goto(run.url("/account"))
+        if run.path() == "/account":
+            return run.page.locator("#status").inner_text().strip()
+    # The saved session is missing or expired: log in (this is where a login CAPTCHA can appear).
+    login(run, run.account["email_alias"], run.secret(run.account["password_secret"]))
+    return read_status(run)
+
+
+def cancel(run: Run) -> str:
+    """Cancel, applying the member's policy to the retention offer.
+    options.retention: 'cancel' (default) or 'accept_offer'."""
+    policy = run.options.get("retention", "cancel")
+    status = open_account(run)
+    if status == "cancelled":
+        return status  # already done (e.g. by an earlier attempt): nothing to do
+    if status != "active":
+        raise PermanentError(f"cannot cancel an account in status '{status}'")
+    if policy == "accept_offer" and run.page.locator("#discount").inner_text().strip() != "-":
+        return status  # offer already accepted by an earlier attempt
+    with run.step("start_cancel"):
+        submit(run, "Cancel subscription")
+        if run.page.locator("#retention-offer").count() == 0:
+            raise TransientError("retention offer page did not appear")
+    with run.step(f"retention_{policy}"):
+        button = "Accept offer" if policy == "accept_offer" else "No thanks, cancel my subscription"
+        submit(run, button)
+    status = read_status(run)
+    expected = "active" if policy == "accept_offer" else "cancelled"
+    if status != expected:
+        raise TransientError(f"after '{policy}' the status is '{status}', expected '{expected}'")
+    return status
+
+
+ACTIONS = {"activate": activate, "cancel": cancel}

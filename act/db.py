@@ -87,12 +87,38 @@ CREATE TABLE IF NOT EXISTS handoffs (
   resolved_at TEXT
 );
 
+-- What the person does in the live view: clicks and typing, applied by the runner in order.
+CREATE TABLE IF NOT EXISTS handoff_events (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  handoff_id INTEGER NOT NULL REFERENCES handoffs(id),
+  kind       TEXT NOT NULL CHECK (kind IN ('click', 'type', 'key')),
+  x          REAL,
+  y          REAL,
+  text       TEXT,
+  applied    INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Saved browser login (Playwright storage_state) so cancel/renew skip the login page.
 CREATE TABLE IF NOT EXISTS browser_sessions (
   account_id         INTEGER PRIMARY KEY REFERENCES provider_accounts(id),
   storage_state_path TEXT NOT NULL,
   saved_at           TEXT NOT NULL DEFAULT (datetime('now')),
   last_used_at       TEXT
+);
+
+-- One row per attempt of a job: was the browser session new or reused, how many walls.
+-- This is the denominator for the CAPTCHA RATE (attempts with a wall / all attempts).
+CREATE TABLE IF NOT EXISTS job_attempts (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id        TEXT NOT NULL REFERENCES jobs(id),
+  provider      TEXT NOT NULL,
+  action        TEXT NOT NULL,
+  session_kind  TEXT NOT NULL,                   -- 'new' | 'reused'
+  captcha_walls INTEGER NOT NULL DEFAULT 0,
+  outcome       TEXT,                            -- succeeded | retry_wait | failed
+  started_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  finished_at   TEXT
 );
 
 -- Every CAPTCHA wall seen, for the metrics: rate by provider x step x new/reused session.
@@ -131,12 +157,22 @@ def open_db(path: Path | None = None):
         conn.close()
 
 
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    """Tiny migration: CREATE TABLE IF NOT EXISTS never changes an existing table,
+    so new columns are added here (keeps databases from earlier stages working)."""
+    columns = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})")]
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
 def init(path: Path | None = None) -> None:
     path = path or DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     with open_db(path) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        _add_column_if_missing(conn, "jobs", "options", "TEXT")  # JSON, e.g. {"retention": "cancel"}
+        _add_column_if_missing(conn, "jobs", "result", "TEXT")   # final provider status
 
 
 if __name__ == "__main__":

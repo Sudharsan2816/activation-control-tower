@@ -6,10 +6,13 @@ Lifecycle:
                     -> waiting_human (CAPTCHA, stage 3)
                     -> failed (permanent error, or out of attempts)
 """
+import json
 import random
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
+
+from act.config import PROVIDERS
 
 
 def now_str(delta_s: float = 0) -> str:
@@ -17,7 +20,8 @@ def now_str(delta_s: float = 0) -> str:
     return (datetime.now(timezone.utc) + timedelta(seconds=delta_s)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def create_job(conn: sqlite3.Connection, account_id: int, action: str, request_id: str = "1") -> tuple[sqlite3.Row, bool]:
+def create_job(conn: sqlite3.Connection, account_id: int, action: str, request_id: str = "1",
+               options: dict | None = None) -> tuple[sqlite3.Row, bool]:
     """Returns (job, created). The same request twice returns the SAME job, created=False.
 
     request_id is the business reason for the job (e.g. the member's order id). A NEW
@@ -25,26 +29,37 @@ def create_job(conn: sqlite3.Connection, account_id: int, action: str, request_i
     """
     key = f"{account_id}:{action}:{request_id}"
     cur = conn.execute(
-        "INSERT OR IGNORE INTO jobs (id, idempotency_key, account_id, action, trace_id)"
-        " VALUES (?, ?, ?, ?, ?)",
-        (str(uuid.uuid4()), key, account_id, action, uuid.uuid4().hex[:16]),
+        "INSERT OR IGNORE INTO jobs (id, idempotency_key, account_id, action, trace_id, options)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (str(uuid.uuid4()), key, account_id, action, uuid.uuid4().hex[:16], json.dumps(options or {})),
     )
     job = conn.execute("SELECT * FROM jobs WHERE idempotency_key = ?", (key,)).fetchone()
     return job, cur.rowcount == 1
 
 
-def claim_next(conn: sqlite3.Connection) -> sqlite3.Row | None:
-    """Atomically take one runnable job and mark it running (two runners never take the same job)."""
-    return conn.execute(
-        """
-        UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now')
-         WHERE id = (SELECT id FROM jobs
-                      WHERE status = 'queued'
-                         OR (status = 'retry_wait' AND next_run_at <= datetime('now'))
-                      ORDER BY created_at LIMIT 1)
-        RETURNING *
-        """
-    ).fetchone()
+def claim_next(conn: sqlite3.Connection, limits: dict[str, int] | None = None) -> sqlite3.Row | None:
+    """Take one runnable job and mark it running, respecting each provider's limit.
+
+    A job that is 'running' OR 'waiting_human' counts against the limit: both hold
+    a browser open on that provider. BEGIN IMMEDIATE takes SQLite's write lock first,
+    so two runners can't both see "1 free slot" and both take it.
+    """
+    limits = limits or {name: cfg["max_concurrent"] for name, cfg in PROVIDERS.items()}
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    busy = {r["provider"]: r["n"] for r in conn.execute(
+        "SELECT a.provider, COUNT(*) AS n FROM jobs j JOIN provider_accounts a ON a.id = j.account_id"
+        " WHERE j.status IN ('running', 'waiting_human') GROUP BY a.provider")}
+    candidates = conn.execute(
+        "SELECT j.id, a.provider FROM jobs j JOIN provider_accounts a ON a.id = j.account_id"
+        " WHERE j.status = 'queued' OR (j.status = 'retry_wait' AND j.next_run_at <= datetime('now'))"
+        " ORDER BY j.created_at").fetchall()
+    for c in candidates:
+        if busy.get(c["provider"], 0) < limits.get(c["provider"], 1):
+            return conn.execute(
+                "UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now')"
+                " WHERE id = ? RETURNING *", (c["id"],)).fetchone()
+    return None  # nothing runnable, or every provider with work is at its limit
 
 
 def backoff_seconds(attempt: int) -> float:
@@ -52,9 +67,10 @@ def backoff_seconds(attempt: int) -> float:
     return min(60, 2 ** attempt) + random.uniform(0, 1)
 
 
-def mark(conn: sqlite3.Connection, job_id: str, status: str, error: str | None = None) -> None:
-    conn.execute("UPDATE jobs SET status = ?, last_error = ?, updated_at = datetime('now') WHERE id = ?",
-                 (status, error, job_id))
+def mark(conn: sqlite3.Connection, job_id: str, status: str, error: str | None = None,
+         result: str | None = None) -> None:
+    conn.execute("UPDATE jobs SET status = ?, last_error = ?, result = COALESCE(?, result),"
+                 " updated_at = datetime('now') WHERE id = ?", (status, error, result, job_id))
 
 
 def schedule_retry(conn: sqlite3.Connection, job: sqlite3.Row, error: str) -> str:
