@@ -10,7 +10,7 @@ import os
 
 import httpx
 
-from act import db, vault
+from act import accounts, db, vault
 from act.config import PROVIDERS
 from act.flows import PermanentError, TransientError
 
@@ -27,7 +27,7 @@ def _check(resp: httpx.Response) -> dict:
     """Sort HTTP answers into our three kinds of outcome."""
     if resp.status_code >= 500 or resp.status_code == 429:
         raise TransientError(f"partner API {resp.status_code}: try again later")
-    if resp.status_code in (401, 403, 422):
+    if resp.status_code in (401, 402, 403, 404, 409, 422):
         raise PermanentError(f"partner API {resp.status_code}: {resp.text[:200]}")
     return resp.json()
 
@@ -64,14 +64,27 @@ def cancel(job, account) -> str:
     if json.loads(job["options"] or "{}").get("retention") == "accept_offer":
         # The partner API has no retention offers. Say so instead of silently cancelling.
         raise PermanentError("partner API cannot accept retention offers; needs the browser flow or a person")
+    return call(account, "POST", "/cancel")["status"]
+
+
+def call(account, method: str, path: str, **kwargs) -> dict:
     if not account["external_id"]:
         raise PermanentError("no partner account id stored; activate first")
     try:
         with _client(account["provider"]) as client:
-            data = _check(client.post(f"/accounts/{account['external_id']}/cancel"))
+            return _check(client.request(method, f"/accounts/{account['external_id']}{path}", **kwargs))
     except httpx.TransportError as exc:
         raise TransientError(f"partner API unreachable: {exc}") from exc
-    return data["status"]
 
 
-ACTIONS = {"activate": activate, "cancel": cancel}
+def check(job, account) -> str:
+    return call(account, "GET", "")["status"]
+
+
+def fix_payment(job, account) -> str:
+    with db.open_db() as conn:
+        card = accounts.replace_card(conn, account, job["id"])
+    return call(account, "PUT", "/payment", json={"payment_token": payment_token(card)})["status"]
+
+
+ACTIONS = {"activate": activate, "cancel": cancel, "check": check, "fix_payment": fix_payment}

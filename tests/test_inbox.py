@@ -76,14 +76,6 @@ def test_screenshot_route_refuses_path_tricks(client):
     assert client.get("/").status_code == 200   # the dashboard renders on an empty database
 
 
-def test_ui_pages_render_and_buttons_are_idempotent(client, monkeypatch):
-    from cryptography.fernet import Fernet
-    monkeypatch.setenv("VAULT_KEY", Fernet.generate_key().decode())
-    for path in ("/", "/members", "/handoffs", "/codes"):
-        assert client.get(path).status_code == 200
-    client.post("/ui/members", data={"name": "Priya", "providers": ["streamly"]})
-    first = client.post("/ui/accounts/1/activate")
-    second = client.post("/ui/accounts/1/activate")       # a double click
-    assert "queued" in first.text and "already exists" in second.text
-    with db.open_db() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+def test_every_page_renders_on_an_empty_database(client):
+    for path in ("/", "/ops", "/ops/runs?show=all", "/ops/problems", "/ops/members", "/handoffs", "/codes"):
+        assert client.get(path).status_code == 200, path

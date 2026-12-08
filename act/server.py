@@ -1,4 +1,4 @@
-"""The control tower web app. Today: the webhook that receives verification codes.
+"""The web app: member portal, operations console, sandbox, the code webhook and the hand-off live view.
 Run: uvicorn act.server:app --port 8000
 """
 import json
@@ -6,13 +6,13 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, Form, Header, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from html import escape
 
-from act import dashboard, db, handoff, inbox, members, ui
+from act import db, handoff, heal, inbox, member, ops, sandbox, ui
 
 log = logging.getLogger("act.inbox")
 
@@ -24,8 +24,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Activation Control Tower", lifespan=lifespan)
-app.include_router(dashboard.router)  # "/" dashboard, "/jobs/{id}", "/codes", "/screenshots/..."
-app.include_router(members.router)    # "/members" + the buttons that create jobs
+app.include_router(member.router)   # "/" and "/my/{token}": what members see
+app.include_router(ops.router)      # "/ops", "/jobs/{id}", "/codes": what the team sees
+app.include_router(sandbox.router)  # "/sandbox": plays the simulated providers
 
 
 @app.post("/webhooks/email")
@@ -98,31 +99,36 @@ def handoff_queue():
         with db.open_db() as conn:
             s = conn.execute("SELECT (julianday(?) - julianday(?)) * 86400", (r["resolved_at"], r["created_at"])).fetchone()[0]
         return f"{s:.0f} s"
-    items = [[f"#{r['id']}", escape(r["full_name"]), r["provider"], f"CAPTCHA at {r['step']}", ui.pill(r["status"]),
-              r["created_at"][11:], took(r),
-              f'<a class="btn primary" href="/handoffs/{r["id"]}">Open live view</a>' if r["status"] == "open" else
-              f'<a href="/jobs/{r["job_id"]}">job</a>'] for r in rows]
-    body = f"""<h1>Hand-off queue</h1>
-<p class="sub">Jobs paused at a CAPTCHA, waiting for a person. The robot never reads or solves the challenge.</p>
-{ui.table(["#", "member", "provider", "reason", "status", "opened (UTC)", "time to solve", ""], items,
-          "no hand-offs yet")}"""
-    return ui.layout("Hand-offs", body, active="/handoffs", refresh=3)
+    items = [[ui.service(r["provider"]), escape(r["full_name"]),
+              f"CAPTCHA at {r['step']}" if r["kind"] == "captcha" else f"Renamed button: {escape(r['step'])}",
+              ui.pill(r["status"]), ui.clock(r["created_at"]), took(r),
+              f'<a class="btn primary" href="/handoffs/{r["id"]}">Open</a>' if r["status"] == "open" else
+              f'<a href="/jobs/{r["job_id"]}">See the run</a>'] for r in rows]
+    queue = ui.table(["Service", "Member", "Why", "Status", "Opened", "Time taken", ""], items, "No hand-offs yet.")
+    body = f"""<h1>Hand-offs</h1>
+<p class="sub">Runs waiting for a person: solve a CAPTCHA, or approve a renamed button. The robot never reads or solves a CAPTCHA.</p>
+{ui.live("queue", queue)}"""
+    return ui.layout("Hand-offs", body, active="/handoffs")
 
 
 @app.get("/handoffs/{handoff_id}", response_class=HTMLResponse)
 def live_view(handoff_id: int):
     with db.open_db() as conn:
         h = load_handoff(conn, handoff_id)
-    body = f"""<p><a href="/handoffs">&larr; hand-off queue</a></p>
-<h1>Live view #{handoff_id}: {h['provider']} CAPTCHA at {h['step']}</h1>
+        repair = conn.execute("SELECT * FROM repairs WHERE handoff_id = ?", (handoff_id,)).fetchone()
+    if repair:
+        return repair_page(h, repair)
+    body = f"""<p><a href="/handoffs">All hand-offs</a></p>
+<h1>{h['provider'].title()} asks for a person at {h['step']}</h1>
 <p class="sub">The robot has stopped with this page open. Click on the picture as if it were the real page.
-To type: click the box in the picture first, then use the text box below.</p>
-<p><span id="status" class="pill p-amber">Waiting for you</span></p>
-<img id="screen" src="/handoffs/{handoff_id}/screen.png" alt="live page"
-     style="max-width:100%;border:2px solid #111827;border-radius:8px;cursor:crosshair">
-<div class="row" style="margin-top:10px"><input type="text" id="text" placeholder="text to type">
+To type: click the box in the picture first, then type here and press Enter.</p>
+<p><span id="status" class="pill amber">Waiting for you</span>
+<span id="after" hidden><a class="btn" href="/jobs/{h['job_id']}">Watch the run continue</a></span></p>
+<div class="row" style="margin-bottom:10px"><input type="text" id="text" placeholder="text to type">
 <button class="primary" onclick="sendText()">Send text</button>
 <button onclick="sendKey('Enter')">Enter</button><button onclick="sendKey('Backspace')">Backspace</button></div>
+<img id="screen" src="/handoffs/{handoff_id}/screen.png" alt="live page"
+     style="max-width:100%;border:2px solid #12211c;border-radius:8px;cursor:crosshair">
 <script>
 const img = document.getElementById("screen");
 function post(ev) {{
@@ -136,6 +142,12 @@ img.addEventListener("click", e => {{
                         y: (e.clientY - r.top) * img.naturalHeight / r.height}});
 }});
 function sendText() {{ const t = document.getElementById("text"); post({{kind: "type", text: t.value}}); t.value = ""; }}
+document.getElementById("text").addEventListener("keydown", async e => {{
+  if (e.key !== "Enter") return;  // Enter = send the text, then press Enter on the page
+  const t = e.target.value; e.target.value = "";
+  if (t) await post({{kind: "type", text: t}});
+  post({{kind: "key", text: "Enter"}});
+}});
 function sendKey(k) {{ post({{kind: "key", text: k}}); }}
 const timer = setInterval(async () => {{
   img.src = "/handoffs/{handoff_id}/screen.png?t=" + Date.now();
@@ -143,12 +155,44 @@ const timer = setInterval(async () => {{
   if (s.status !== "open") {{
     const el = document.getElementById("status");
     el.textContent = s.status === "resolved" ? "Solved. The robot has taken over again." : "This hand-off expired.";
-    el.className = "pill " + (s.status === "resolved" ? "p-green" : "p-red");
+    el.className = "pill " + (s.status === "resolved" ? "green" : "red");
+    document.getElementById("after").hidden = false;
     clearInterval(timer);
   }}
 }}, 1000);
 </script>"""
     return ui.layout(f"Live view #{handoff_id}", body, active="/handoffs")
+
+
+def repair_page(h, r) -> str:
+    """A proposed repair: what the script expected, what is proposed and why, yes or no."""
+    buttons = f"""<div class="row">
+<form method="post" action="/handoffs/{h['id']}/decision"><input type="hidden" name="answer" value="approve">
+<button class="primary">Approve and continue</button></form>
+<form method="post" action="/handoffs/{h['id']}/decision"><input type="hidden" name="answer" value="reject">
+<button class="danger">Reject and stop the run</button></form></div>"""
+    after = f"""<p>{ui.pill(h['status'])} <a class="btn primary" href="/jobs/{h['job_id']}">Watch the run continue</a></p>"""
+    body = f"""<p><a href="/handoffs">All hand-offs</a></p>
+<h1>{h['provider'].title()} renamed a button</h1>
+<p class="sub">Nothing has been clicked. If you approve, the name is saved and later runs use it without asking.</p>
+<dl class="swap card"><dt>The step must</dt><dd>{escape(r['goal'])}</dd>
+<dt>Script expected</dt><dd class="name">{escape(r['scripted'])}</dd>
+<dt>Proposed instead</dt><dd class="name">{escape(r['proposed'])}</dd>
+<dt>Why</dt><dd>{escape(r['reason'])}</dd>
+<dt>Proposed by</dt><dd>{escape(r['source'])}, {escape(r['confidence'])} confidence</dd></dl>
+{buttons if h['status'] == 'open' else after}
+<h2>The page right now</h2>
+<img src="/handoffs/{h['id']}/screen.png" alt="the provider's page" style="max-width:100%;border:1px solid #d9e1dd;border-radius:8px">"""
+    return ui.layout(f"Repair #{h['id']}", body, active="/handoffs")
+
+
+@app.post("/handoffs/{handoff_id}/decision")
+def handoff_decision(handoff_id: int, answer: Literal["approve", "reject"] = Form(...)):
+    with db.open_db() as conn:
+        load_handoff(conn, handoff_id)
+        if not heal.decide(conn, handoff_id, answer == "approve"):
+            raise HTTPException(409, "this hand-off is not waiting for a decision")
+    return RedirectResponse(f"/handoffs/{handoff_id}", status_code=303)
 
 
 @app.get("/handoffs/{handoff_id}/screen.png")
@@ -172,6 +216,8 @@ def handoff_event(handoff_id: int, ev: HandoffEvent):
         h = load_handoff(conn, handoff_id)
         if h["status"] != "open":
             raise HTTPException(409, f"hand-off is {h['status']}")  # no input after it's closed
+        if h["kind"] != "captcha":
+            raise HTTPException(409, "this hand-off takes a decision, not clicks")
         conn.execute("INSERT INTO handoff_events (handoff_id, kind, x, y, text) VALUES (?, ?, ?, ?, ?)",
                      (handoff_id, ev.kind, ev.x, ev.y, ev.text))
     return {"ok": True}

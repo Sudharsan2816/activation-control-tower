@@ -7,3 +7,5 @@ test-results/
 dev.env.bak
 *.env
 !dev.env.example
+demo-data/
+presenter/

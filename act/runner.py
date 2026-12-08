@@ -1,4 +1,4 @@
-"""The job runner: takes one job at a time, runs its browser flow, decides what happens next.
+"""The job runner: several workers, each takes one job at a time, runs its flow, decides what happens next.
 
 Run:  python -m act.runner          (keeps polling for jobs)
       python -m act.runner --once   (stops when nothing is runnable)
@@ -7,13 +7,14 @@ import argparse
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from act import db, flows, handoff, jobs, partner
-from act.config import PROVIDERS, SESSION_DIR
+from act import care, db, flows, handoff, heal, jobs, partner
+from act.config import CHECK_EVERY_S, CONTROL_TOWER_URL, PROVIDERS, SESSION_DIR, WORKERS
 
 log = logging.getLogger("act.runner")
 MAX_HANDOFFS = 3  # a signup wall then a login wall is normal; 3 walls in one job is not
@@ -34,6 +35,20 @@ def recover_stuck_jobs() -> None:
         conn.execute("UPDATE handoffs SET status = 'expired', resolved_at = datetime('now') WHERE status = 'open'")
     if n:
         log.warning("recovered %d job(s) left running by a previous crash", n)
+
+
+def finish(job, account, outcome: str, result: str | None = None, error: str | None = None) -> str:
+    """Save how the job ended AND what follows from it in ONE transaction: a crash can't
+    leave a failed job that nobody was told about. Returns the job's new status."""
+    with db.open_db() as conn:
+        if outcome == "error":  # retry, or give up when the attempts run out
+            outcome = jobs.schedule_retry(conn, job, error)
+        else:
+            jobs.mark(conn, job["id"], outcome, error, result)
+        if outcome == "succeeded":
+            conn.execute("UPDATE provider_accounts SET status = ? WHERE id = ?", (result, account["id"]))
+        care.after_job(conn, job, account, outcome, result, error)
+    return outcome
 
 
 def saved_session(account_id: int) -> str | None:
@@ -59,14 +74,38 @@ def run_with_handoffs(run: flows.Run, job, account) -> str:
                 jobs.mark(conn, job["id"], "waiting_human", str(exc))
                 conn.execute("INSERT INTO captcha_events (job_id, provider, step, session_kind)"
                              " VALUES (?, ?, ?, ?)", (job["id"], account["provider"], exc.where, run.session_kind))
-            jlog(job, "WAITING FOR HUMAN: %s -> live view http://127.0.0.1:8000/handoffs/%d",
-                 exc, handoff_id)
+            jlog(job, "WAITING FOR HUMAN: %s -> live view %s/handoffs/%d",
+                 exc, CONTROL_TOWER_URL, handoff_id)
             if not handoff.wait_for_human(run.page, handoff_id):
                 raise flows.PermanentError(f"nobody solved the {exc.where} CAPTCHA in time")
             with db.open_db() as conn:
                 jobs.mark(conn, job["id"], "running")
             jlog(job, "RESUMED: the wall is gone, continuing in the same browser")
-    raise flows.PermanentError(f"more than {MAX_HANDOFFS} CAPTCHA walls in one job")
+        except heal.NeedsRepair as need:
+            repair_with_approval(run, job, need)  # raises PermanentError unless a person says yes
+    raise flows.PermanentError(f"more than {MAX_HANDOFFS} hand-offs in one job")
+
+
+def repair_with_approval(run: flows.Run, job, need: heal.NeedsRepair) -> None:
+    """A button was renamed. Get a proposal, check it in code, then wait for a person's yes or no.
+    On yes we just return: the flow runs again and find_button() picks up the approved name."""
+    proposal, source = heal.propose(need)
+    problem = heal.validate(need, proposal)
+    if problem:
+        raise flows.PermanentError(f"{need}; {problem}. Update the script.")
+    with db.open_db() as conn:
+        handoff_id = conn.execute("INSERT INTO handoffs (job_id, kind, step) VALUES (?, 'repair', ?)",
+                                  (job["id"], need.scripted)).lastrowid
+        heal.save_proposal(conn, handoff_id, need, proposal, source)
+        jobs.mark(conn, job["id"], "waiting_human", str(need))
+    jlog(job, "WAITING FOR APPROVAL: '%s' -> '%s' proposed by %s: %s/handoffs/%d",
+         need.scripted, proposal.button, source, CONTROL_TOWER_URL, handoff_id)
+    answer = handoff.wait_for_decision(run.page, handoff_id)
+    if answer != "resolved":
+        raise flows.PermanentError(f"repair '{need.scripted}' -> '{proposal.button}' was {answer}")
+    with db.open_db() as conn:
+        jobs.mark(conn, job["id"], "running")
+    jlog(job, "RESUMED: repair approved, continuing in the same browser")
 
 
 def run_api_job(job, account) -> None:
@@ -75,29 +114,29 @@ def run_api_job(job, account) -> None:
         attempt_id = conn.execute(
             "INSERT INTO job_attempts (job_id, provider, action, session_kind) VALUES (?, ?, ?, 'api')",
             (job["id"], account["provider"], job["action"])).lastrowid
+        step_id = jobs.start_step(conn, job["id"], "partner_api")
     jlog(job, "start action=%s provider=%s attempt=%d/%d via PARTNER API", job["action"],
          account["provider"], job["attempts"], job["max_attempts"])
-    outcome = "failed"
+    outcome, detail = "failed", None
     try:
         final_status = partner.ACTIONS[job["action"]](job, account)
     except flows.PermanentError as exc:
-        with db.open_db() as conn:
-            jobs.mark(conn, job["id"], "failed", str(exc))
+        finish(job, account, "failed", error=str(exc))
+        detail = str(exc)
         jlog(job, "FAILED (permanent): %s", exc)
     except Exception as exc:
-        with db.open_db() as conn:
-            outcome = jobs.schedule_retry(conn, job, f"{type(exc).__name__}: {exc}"[:500])
+        detail = str(exc)
+        outcome = finish(job, account, "error", error=f"{type(exc).__name__}: {exc}"[:500])
         jlog(job, "%s after error: %s", outcome.upper(), exc)
     else:
-        outcome = "succeeded"
-        with db.open_db() as conn:
-            conn.execute("UPDATE provider_accounts SET status = ? WHERE id = ?", (final_status, account["id"]))
-            jobs.mark(conn, job["id"], "succeeded", result=final_status)
+        outcome = finish(job, account, "succeeded", final_status)
+        detail = f"The provider answered: {final_status.replace('_', ' ')}"
         jlog(job, "SUCCEEDED via partner API: provider status '%s'", final_status)
     finally:
         with db.open_db() as conn:
             conn.execute("UPDATE job_attempts SET outcome = ?, finished_at = datetime('now') WHERE id = ?",
                          (outcome, attempt_id))
+            jobs.finish_step(conn, step_id, "ok" if outcome == "succeeded" else "error", detail)
 
 
 def run_job(job) -> None:
@@ -120,6 +159,7 @@ def run_job(job) -> None:
         browser = p.chromium.launch(
             headless=os.environ.get("ACT_HEADLESS", "1") == "1",
             executable_path=os.environ.get("ACT_BROWSER_EXECUTABLE") or None,
+            slow_mo=int(os.environ.get("ACT_SLOW_MO_MS", "0")),  # slow the robot down so people can follow it
         )
         # A separate browser profile per job: no cookies leak between members.
         # storage_state = the saved login (cookies) of THIS account, if we have one.
@@ -130,17 +170,14 @@ def run_job(job) -> None:
         try:
             final_status = run_with_handoffs(run, job, account)
         except flows.PermanentError as exc:
-            with db.open_db() as conn:
-                jobs.mark(conn, job["id"], "failed", str(exc))
+            finish(job, account, "failed", error=str(exc))
             jlog(job, "FAILED (permanent): %s", exc)
         except Exception as exc:
             # TransientError, Playwright timeouts, and anything unknown: retry, but attempts
-            # are capped, so a broken page can't retry forever. (Your Alpha gap, fixed.)
-            with db.open_db() as conn:
-                outcome = jobs.schedule_retry(conn, job, f"{type(exc).__name__}: {exc}"[:500])
+            # are capped, so a broken page can't retry forever.
+            outcome = finish(job, account, "error", error=f"{type(exc).__name__}: {exc}"[:500])
             jlog(job, "%s after error: %s", outcome.upper(), exc)
         else:
-            outcome = "succeeded"
             SESSION_DIR.mkdir(parents=True, exist_ok=True)
             new_state = SESSION_DIR / f"account-{account['id']}.json"
             context.storage_state(path=str(new_state))  # cookies = a login; treat as a secret
@@ -148,8 +185,7 @@ def run_job(job) -> None:
             with db.open_db() as conn:
                 conn.execute("INSERT OR REPLACE INTO browser_sessions (account_id, storage_state_path, last_used_at)"
                              " VALUES (?, ?, datetime('now'))", (account["id"], str(new_state)))
-                conn.execute("UPDATE provider_accounts SET status = ? WHERE id = ?", (final_status, account["id"]))
-                jobs.mark(conn, job["id"], "succeeded", result=final_status)
+            outcome = finish(job, account, "succeeded", final_status)
             jlog(job, "SUCCEEDED: provider status '%s', session saved for reuse", final_status)
         finally:
             with db.open_db() as conn:
@@ -159,22 +195,51 @@ def run_job(job) -> None:
             browser.close()
 
 
+def run_safely(job) -> None:
+    """One broken job (say, the browser won't start) must not stop the worker for everyone else."""
+    try:
+        run_job(job)
+    except Exception as exc:
+        log.exception("job %s crashed outside its flow", job["id"][:8])
+        with db.open_db() as conn:
+            account = conn.execute("SELECT * FROM provider_accounts WHERE id = ?", (job["account_id"],)).fetchone()
+        finish(job, account, "error", error=f"{type(exc).__name__}: {exc}"[:500])
+
+
+def work(once: bool = False) -> None:
+    while True:
+        try:
+            with db.open_db() as conn:
+                job = jobs.claim_next(conn)
+            if job is not None:
+                run_safely(job)
+                continue
+            if once:
+                return
+        except Exception:
+            log.exception("worker error, carrying on")
+        time.sleep(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--once", action="store_true", help="exit when no job is runnable")
+    parser.add_argument("--once", action="store_true", help="one worker, exit when no job is runnable")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     db.init()
     recover_stuck_jobs()
+    if args.once:
+        return work(once=True)
+    for n in range(WORKERS):  # threads are enough: a worker spends its time waiting for web pages
+        threading.Thread(target=work, name=f"worker-{n + 1}", daemon=True).start()
+    log.info("%d workers, each live account is checked every %d s", WORKERS, CHECK_EVERY_S)
     while True:
-        with db.open_db() as conn:
-            job = jobs.claim_next(conn)
-        if job is None:
-            if args.once:
-                return
-            time.sleep(1)
-            continue
-        run_job(job)
+        try:
+            with db.open_db() as conn:
+                care.schedule_checks(conn)
+        except Exception:
+            log.exception("could not schedule checks, trying again")
+        time.sleep(5)
 
 
 if __name__ == "__main__":

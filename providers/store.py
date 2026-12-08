@@ -8,7 +8,7 @@ from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
-  key   TEXT PRIMARY KEY,            -- 'captcha_signup' | 'captcha_login'
+  key   TEXT PRIMARY KEY,            -- 'captcha_signup' | 'captcha_login' | 'redesign' | 'decline_cards'
   value TEXT NOT NULL                -- '0' or '1'
 );
 
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   email         TEXT NOT NULL UNIQUE,      -- UNIQUE: the provider refuses a second account
   password_hash TEXT NOT NULL,
-  status        TEXT NOT NULL,             -- pending_verification | needs_plan | needs_payment | active | cancelled
+  status        TEXT NOT NULL,             -- pending_verification | needs_plan | needs_payment | active | payment_failed | cancelled
   plan          TEXT,
   card_last4    TEXT,                      -- we NEVER store the full card number
   payment_ref   TEXT,                      -- partner API: a payment token instead of a card
@@ -89,7 +89,8 @@ def init(path: Path) -> None:
         conn.execute("PRAGMA journal_mode = WAL")  # readers don't block the writer
         conn.executescript(SCHEMA)
         conn.execute(
-            "INSERT OR IGNORE INTO settings VALUES ('captcha_signup', '0'), ('captcha_login', '0')"
+            "INSERT OR IGNORE INTO settings VALUES ('captcha_signup', '0'), ('captcha_login', '0'),"
+            " ('redesign', '0'), ('decline_cards', '0')"
         )
 
 

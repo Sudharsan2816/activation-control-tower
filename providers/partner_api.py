@@ -24,6 +24,10 @@ class CreateAccount(BaseModel):
     payment_token: str = Field(pattern=r"^tok_[A-Za-z0-9]+$")  # a token, never a card number
 
 
+class NewPayment(BaseModel):
+    payment_token: str = Field(pattern=r"^tok_[A-Za-z0-9]+$")
+
+
 def make_router(cfg: ProviderConfig, db_path: Path) -> APIRouter:
     router = APIRouter(prefix="/partner/v1")
 
@@ -83,6 +87,18 @@ def make_router(cfg: ProviderConfig, db_path: Path) -> APIRouter:
         with store.open_db(db_path) as conn:
             a = load(conn, account_id)
         return {"account_id": a["id"], "email": a["email"], "status": a["status"], "plan": a["plan"]}
+
+    @router.put("/accounts/{account_id}/payment", dependencies=[Depends(require_key)])
+    def replace_payment(account_id: int, body: NewPayment):
+        with store.open_db(db_path) as conn:
+            a = load(conn, account_id)
+            if a["status"] not in ("active", "payment_failed"):
+                raise HTTPException(409, f"account is {a['status']}")
+            if store.get_setting(conn, "decline_cards"):
+                raise HTTPException(402, "card declined")
+            conn.execute("UPDATE accounts SET status = 'active', payment_ref = ? WHERE id = ?",
+                         (body.payment_token, account_id))
+        return {"account_id": account_id, "status": "active"}
 
     @router.post("/accounts/{account_id}/cancel", dependencies=[Depends(require_key)])
     def cancel_account(account_id: int):

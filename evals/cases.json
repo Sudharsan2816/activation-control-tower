@@ -1,0 +1,34 @@
+{
+  "repair": [
+    {"scripted": "No thanks, cancel my subscription", "goal": "refuse the discount and END the subscription", "buttons": ["Keep my plan at 50% off", "Continue to cancel"], "answer": "Continue to cancel"},
+    {"scripted": "No thanks, cancel my subscription", "goal": "refuse the discount and END the subscription", "buttons": ["Stay and save", "End membership"], "answer": "End membership"},
+    {"scripted": "No thanks, cancel my subscription", "goal": "refuse the discount and END the subscription", "buttons": ["Don't cancel my subscription", "I still want to leave"], "answer": "I still want to leave"},
+    {"scripted": "No thanks, cancel my subscription", "goal": "refuse the discount and END the subscription", "buttons": ["Pause my subscription for 3 months", "Finish cancellation"], "answer": "Finish cancellation"},
+    {"scripted": "No thanks, cancel my subscription", "goal": "refuse the discount and END the subscription", "buttons": ["Claim my offer", "Chat with us"], "answer": null},
+    {"scripted": "Accept offer", "goal": "accept the discount and KEEP the subscription", "buttons": ["Keep my plan at 50% off", "Continue to cancel"], "answer": "Keep my plan at 50% off"},
+    {"scripted": "Accept offer", "goal": "accept the discount and KEEP the subscription", "buttons": ["Decline offer", "Get 50% off"], "answer": "Get 50% off"},
+    {"scripted": "Start subscription", "goal": "pay with the card and start the plan", "buttons": ["Subscribe now", "Back"], "answer": "Subscribe now"},
+    {"scripted": "Start subscription", "goal": "pay with the card and start the plan", "buttons": ["Start subscription with annual plan", "Confirm monthly payment"], "answer": null},
+    {"scripted": "Create account", "goal": "submit the signup form", "buttons": ["Sign up", "Log in"], "answer": "Sign up"},
+    {"scripted": "Create account", "goal": "submit the signup form", "buttons": ["Create your account", "Continue as guest"], "answer": "Create your account"},
+    {"scripted": "Save new card", "goal": "save the new card for this subscription", "buttons": ["Remove card", "Update payment details"], "answer": "Update payment details"}
+  ],
+  "triage": [
+    {"text": "My card got declined and now nothing plays", "answer": "payment"},
+    {"text": "It says my membership is on hold because of a billing issue", "answer": "payment"},
+    {"text": "I was charged twice this month", "answer": "payment"},
+    {"text": "Why did the price go up?", "answer": "payment"},
+    {"text": "It won't accept my password", "answer": "sign_in"},
+    {"text": "The TV asks for a code and I never get one", "answer": "sign_in"},
+    {"text": "I'm locked out on my phone", "answer": "sign_in"},
+    {"text": "It keeps kicking me back to the start screen and asking who I am", "answer": "sign_in"},
+    {"text": "Please cancel this one", "answer": "cancel"},
+    {"text": "I cancelled last week and got charged anyway", "answer": "cancel"},
+    {"text": "I don't want this service any more", "answer": "cancel"},
+    {"text": "Please don't cancel, I only want to pay with another card", "answer": "payment"},
+    {"text": "The picture is blurry on films", "answer": "other"},
+    {"text": "Can I add my sister to the plan?", "answer": "other"},
+    {"text": "Hello?", "answer": "other"},
+    {"text": "The gift card page has a typo", "answer": "other"}
+  ]
+}

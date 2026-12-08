@@ -9,15 +9,21 @@ def layout(cfg: ProviderConfig, title: str, body: str) -> str:
     return f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>{escape(title)} - {escape(cfg.display_name)}</title>
 <style>
- body {{ font-family: system-ui, sans-serif; max-width: 460px; margin: 40px auto; padding: 0 16px; }}
- header {{ color: {cfg.color}; font-weight: 700; font-size: 22px; }}
- label {{ display: block; margin-top: 12px; }}
- input, button {{ font-size: 16px; padding: 6px; margin-top: 4px; }}
- button {{ margin-top: 14px; margin-right: 8px; }}
- .error {{ color: #b00020; }}
+ * {{ box-sizing: border-box; }}
+ body {{ font-family: system-ui, sans-serif; margin: 0; background: #f3f3f5; color: #1b1b1f; line-height: 1.5; }}
+ header {{ background: {cfg.color}; color: #fff; font-weight: 800; font-size: 24px; letter-spacing: -.5px; padding: 16px 32px; }}
+ main {{ background: #fff; max-width: 520px; margin: 36px auto; padding: 28px 36px 36px; border-radius: 10px; border: 1px solid #dedee4; }}
+ h1 {{ font-size: 26px; margin: 0 0 14px; }}
+ label {{ display: block; margin-top: 14px; font-weight: 600; font-size: 14px; }}
+ input:not([type=radio]):not([type=checkbox]) {{ display: block; width: 100%; font-size: 16px; padding: 10px 12px; margin-top: 5px; border: 1px solid #b9b9c4; border-radius: 6px; }}
+ input[type=radio] {{ margin-right: 8px; }}
+ button, .button {{ display: inline-block; font: inherit; font-weight: 700; padding: 10px 18px; margin: 18px 8px 0 0; border-radius: 6px; border: 1px solid {cfg.color}; background: {cfg.color}; color: #fff; text-decoration: none; }}
+ form[action="/logout"] button, form[action="/cancel"] button {{ background: #fff; color: {cfg.color}; }}
+ .error {{ color: #a80020; font-weight: 600; }}
+ dl {{ display: grid; grid-template-columns: 90px 1fr; gap: 10px; margin: 0; }} dt {{ color: #62626e; }} dd {{ margin: 0; font-weight: 600; overflow-wrap: anywhere; }}
  table {{ border-collapse: collapse; font-size: 13px; }} td, th {{ border: 1px solid #ccc; padding: 3px 6px; }}
 </style></head>
-<body><header>{escape(cfg.display_name)}</header><h1>{escape(title)}</h1>{body}</body></html>"""
+<body><header>{escape(cfg.display_name)}</header><main><h1>{escape(title)}</h1>{body}</main></body></html>"""
 
 
 def form(action: str, fields: list[tuple[str, str, str]], button: str,

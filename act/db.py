@@ -4,6 +4,7 @@ Stage 1 only creates the tables. Stages 2-4 fill them.
 Create it:  python -m act.db
 """
 import os
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,12 +23,12 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS provider_accounts (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   member_id       INTEGER NOT NULL REFERENCES members(id),
-  provider        TEXT NOT NULL,                 -- 'streamly' | 'tunebox'
+  provider        TEXT NOT NULL,                 -- a key of config.PROVIDERS
   email_alias     TEXT NOT NULL UNIQUE,          -- one alias per account, so each code has one owner
   password_secret TEXT NOT NULL,                 -- vault name, e.g. 'pa/3/password'
   card_secret     TEXT NOT NULL,                 -- vault name, e.g. 'pa/3/card'
   external_id     TEXT,                          -- the provider's account id, once known
-  status          TEXT NOT NULL DEFAULT 'none',  -- none | active | cancelled
+  status          TEXT NOT NULL DEFAULT 'none',  -- none | active | payment_failed | cancelled
   UNIQUE (member_id, provider)
 );
 
@@ -37,7 +38,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   id              TEXT PRIMARY KEY,              -- uuid
   idempotency_key TEXT NOT NULL UNIQUE,
   account_id      INTEGER NOT NULL REFERENCES provider_accounts(id),
-  action          TEXT NOT NULL CHECK (action IN ('activate', 'cancel')),
+  action          TEXT NOT NULL,                 -- one of jobs.ACTIONS, checked in create_job
   status          TEXT NOT NULL DEFAULT 'queued'
                   CHECK (status IN ('queued', 'running', 'waiting_human', 'retry_wait', 'succeeded', 'failed')),
   current_step    TEXT,                          -- the step to resume from
@@ -76,15 +77,31 @@ CREATE TABLE IF NOT EXISTS verification_codes (
 );
 CREATE INDEX IF NOT EXISTS codes_unclaimed ON verification_codes (email_alias, claimed_by_job);
 
--- A person is needed (a CAPTCHA wall). The job waits; the person solves it in the live view.
+-- A person is needed: kind 'captcha' (solve it in the live view) or 'repair' (approve a renamed button).
 CREATE TABLE IF NOT EXISTS handoffs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   job_id      TEXT NOT NULL REFERENCES jobs(id),
   kind        TEXT NOT NULL DEFAULT 'captcha',
   step        TEXT NOT NULL,                     -- 'signup' | 'login'
-  status      TEXT NOT NULL DEFAULT 'open',      -- open | resolved | expired
+  status      TEXT NOT NULL DEFAULT 'open',      -- open | resolved | rejected | expired
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   resolved_at TEXT
+);
+
+-- A renamed button on a provider's page: what was proposed, by whom, and the person's answer.
+-- approved = 1 rows are the memory: the next job uses them without a model or a person.
+CREATE TABLE IF NOT EXISTS repairs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  handoff_id INTEGER NOT NULL UNIQUE REFERENCES handoffs(id),
+  provider   TEXT NOT NULL,
+  scripted   TEXT NOT NULL,                      -- the button name in our script
+  proposed   TEXT NOT NULL,                      -- the button name on the page now
+  goal       TEXT NOT NULL,
+  confidence TEXT NOT NULL,
+  reason     TEXT NOT NULL,
+  source     TEXT NOT NULL,                      -- model id, or the offline matcher
+  approved   INTEGER,                            -- NULL = waiting, 1 = yes, 0 = no
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- What the person does in the live view: clicks and typing, applied by the runner in order.
@@ -131,6 +148,37 @@ CREATE TABLE IF NOT EXISTS captcha_events (
   seen_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- One checkout. The id comes from the order FORM, so a double click is the same order.
+CREATE TABLE IF NOT EXISTS orders (
+  id         TEXT PRIMARY KEY,
+  member_id  INTEGER NOT NULL REFERENCES members(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- A problem with one account, from found to VERIFIED fixed. The rules are in care.py.
+CREATE TABLE IF NOT EXISTS incidents (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id  INTEGER NOT NULL REFERENCES provider_accounts(id),
+  kind        TEXT NOT NULL,                     -- a key of care.TITLES
+  source      TEXT NOT NULL,                     -- 'robot' found it | 'member' told us
+  status      TEXT NOT NULL,                     -- checking | fixing | verifying | needs_person | verified | closed
+  category    TEXT,                              -- triage label of the member's message
+  triaged_by  TEXT,
+  auto_fixes  INTEGER NOT NULL DEFAULT 0,        -- the robot replaces a card once per problem, no more
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_incident ON incidents (account_id) WHERE status NOT IN ('verified', 'closed');
+
+-- The history of a problem. The member sees these lines too.
+CREATE TABLE IF NOT EXISTS incident_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  incident_id INTEGER NOT NULL REFERENCES incidents(id),
+  text        TEXT NOT NULL,
+  job_id      TEXT REFERENCES jobs(id),
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Encrypted secrets, looked up by name (stage 2).
 CREATE TABLE IF NOT EXISTS vault_items (
   name       TEXT PRIMARY KEY,
@@ -165,6 +213,28 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, de
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
 
+def _drop_action_check(path: Path) -> None:
+    """Older databases only allow 'activate' and 'cancel' jobs. SQLite can't drop a CHECK, so
+    rebuild the table the way its docs describe: new table, copy, drop, rename."""
+    conn = connect(path)
+    try:
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'jobs'").fetchone()["sql"]
+        check = " CHECK (action IN ('activate', 'cancel'))"
+        if check not in sql:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")  # other tables point at jobs while it is swapped
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            new = sql.replace(check, "").replace("CREATE TABLE jobs", "CREATE TABLE jobs_new", 1)
+            conn.execute(new)
+            conn.execute("INSERT INTO jobs_new SELECT * FROM jobs")
+            conn.execute("DROP TABLE jobs")
+            conn.execute("ALTER TABLE jobs_new RENAME TO jobs")
+            conn.execute("CREATE INDEX jobs_by_status ON jobs (status, next_run_at)")
+    finally:
+        conn.close()
+
+
 def init(path: Path | None = None) -> None:
     path = path or DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,6 +243,11 @@ def init(path: Path | None = None) -> None:
         conn.executescript(SCHEMA)
         _add_column_if_missing(conn, "jobs", "options", "TEXT")  # JSON, e.g. {"retention": "cancel"}
         _add_column_if_missing(conn, "jobs", "result", "TEXT")   # final provider status
+        _add_column_if_missing(conn, "members", "token", "TEXT")  # the secret part of the member's portal link
+        for row in conn.execute("SELECT id FROM members WHERE token IS NULL").fetchall():
+            conn.execute("UPDATE members SET token = ? WHERE id = ?", (secrets.token_urlsafe(16), row["id"]))
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS members_token ON members (token)")
+    _drop_action_check(path)
 
 
 if __name__ == "__main__":

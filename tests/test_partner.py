@@ -20,8 +20,12 @@ def setup(tmp_path, monkeypatch):
                           db_path=tmp_path / "tb.sqlite3")
     tc = TestClient(provider)
     # Route the adapter's httpx calls into the in-process provider app.
+    def forward(req: httpx.Request) -> httpx.Response:
+        r = tc.request(req.method, req.url.path, content=req.content, headers=dict(req.headers))
+        return httpx.Response(r.status_code, content=r.content, headers={"content-type": "application/json"})
+
     monkeypatch.setattr(partner, "_client", lambda p: httpx.Client(
-        transport=tc._transport, base_url="http://testserver/partner/v1",
+        transport=httpx.MockTransport(forward), base_url="http://testserver/partner/v1",
         headers={"Authorization": "Bearer pk"}))
     db.init()
     with db.open_db() as conn:

@@ -7,3 +7,4 @@ pydantic>=2.7
 playwright>=1.47
 pytest>=8
 cryptography>=42
+anthropic>=1.0

@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import Page
 
-from act import db, inbox, jobs, vault
+from act import accounts, db, heal, inbox, jobs, vault
 from act.config import PROVIDERS, SCREENSHOT_DIR
 
 MAX_STATE_STEPS = 5  # never loop forever on an account state we don't understand
@@ -64,7 +64,7 @@ class Run:
     def screenshot(self, label: str) -> str:
         """Screenshot with password and card fields blacked out (mask)."""
         self.shots += 1
-        path = SCREENSHOT_DIR / self.job["id"] / f"{self.shots:02d}-{label}.png"
+        path = SCREENSHOT_DIR / self.job["id"] / f"{self.job['attempts']}{self.shots:02d}-{label}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.page.screenshot(path=str(path), full_page=True, mask=secret_fields(self.page))
         return str(path)
@@ -76,7 +76,7 @@ class Run:
             step_id = jobs.start_step(conn, self.job["id"], name)
         try:
             yield
-        except NeedsHuman as exc:
+        except (NeedsHuman, heal.NeedsRepair) as exc:
             self._finish(step_id, "waiting_human", str(exc), name)
             raise
         except Exception as exc:
@@ -107,10 +107,30 @@ def check_captcha(run: Run, where: str) -> None:
         raise NeedsHuman(where)
 
 
-def submit(run: Run, button: str) -> None:
-    """Click a submit button and wait for the next page to load."""
+def find_button(run: Run, name: str, goal: str):
+    """The scripted button; else the name a person approved earlier; else ask for a repair."""
+    # exact: a partial match would let "Start subscription" click "Start subscription with annual plan".
+    scripted = run.page.get_by_role("button", name=name, exact=True)
+    if scripted.count():
+        return scripted
+    with db.open_db() as conn:
+        renamed = heal.approved_name(conn, run.account["provider"], name)
+    if renamed:
+        button = run.page.get_by_role("button", name=renamed, exact=True)
+        if button.count() == 1:
+            return button
+    heading = run.page.locator("h1")
+    raise heal.NeedsRepair(run.account["provider"], name, goal,
+                           heading.first.inner_text() if heading.count() else "",
+                           [b.inner_text().strip() for b in run.page.get_by_role("button").all()])
+
+
+def submit(run: Run, button: str, goal: str | None = None) -> None:
+    """Click a submit button and wait for the next page to load.
+    goal = what the click must achieve, in words; used only if the button was renamed."""
+    target = find_button(run, button, goal or f"do what the button '{button}' did")
     with run.page.expect_navigation():
-        run.page.get_by_role("button", name=button).click()
+        target.click()
 
 
 def error_text(run: Run) -> str:
@@ -189,19 +209,24 @@ def choose_plan(run: Run) -> None:
             raise TransientError(f"plan not accepted: {error_text(run)}")
 
 
+def enter_card(run: Run, card: dict, button: str) -> None:
+    page = run.page
+    page.goto(run.url("/payment"))
+    page.get_by_label("Card number").fill(card["number"])
+    page.get_by_label("Expiry (MM/YY)").fill(card["expiry"])
+    page.get_by_label("CVC").fill(card["cvc"])
+    page.get_by_label("Name on card").fill(card["name"])
+    run.screenshot("payment_filled_masked")  # proof the mask works: card fields are black boxes
+    submit(run, button)
+    if "declined" in error_text(run):
+        raise PermanentError("the provider declined the card")  # trying again gets the card blocked
+    if run.path() != "/account":
+        raise TransientError(f"payment not accepted: {error_text(run)}")
+
+
 def pay(run: Run) -> None:
     with run.step("pay"):
-        card = json.loads(run.secret(run.account["card_secret"]).reveal())
-        page = run.page
-        page.goto(run.url("/payment"))
-        page.get_by_label("Card number").fill(card["number"])
-        page.get_by_label("Expiry (MM/YY)").fill(card["expiry"])
-        page.get_by_label("CVC").fill(card["cvc"])
-        page.get_by_label("Name on card").fill(card["name"])
-        run.screenshot("payment_filled_masked")  # proof the mask works: card fields are black boxes
-        submit(run, "Start subscription")
-        if run.path() != "/account":
-            raise TransientError(f"payment not accepted: {error_text(run)}")
+        enter_card(run, json.loads(run.secret(run.account["card_secret"]).reveal()), "Start subscription")
 
 
 NEXT_STEP = {"pending_verification": enter_code, "needs_plan": choose_plan, "needs_payment": pay}
@@ -238,7 +263,7 @@ def cancel(run: Run) -> str:
     status = open_account(run)
     if status == "cancelled":
         return status  # already done (e.g. by an earlier attempt): nothing to do
-    if status != "active":
+    if status not in ("active", "payment_failed"):
         raise PermanentError(f"cannot cancel an account in status '{status}'")
     if policy == "accept_offer" and run.page.locator("#discount").inner_text().strip() != "-":
         return status  # offer already accepted by an earlier attempt
@@ -247,8 +272,11 @@ def cancel(run: Run) -> str:
         if run.page.locator("#retention-offer").count() == 0:
             raise TransientError("retention offer page did not appear")
     with run.step(f"retention_{policy}"):
-        button = "Accept offer" if policy == "accept_offer" else "No thanks, cancel my subscription"
-        submit(run, button)
+        if policy == "accept_offer":
+            submit(run, "Accept offer", "accept the discount and KEEP the subscription")
+        else:
+            submit(run, "No thanks, cancel my subscription",
+                   "refuse the discount and END the subscription, so the member is not billed again")
     status = read_status(run)
     expected = "active" if policy == "accept_offer" else "cancelled"
     if status != expected:
@@ -256,4 +284,26 @@ def cancel(run: Run) -> str:
     return status
 
 
-ACTIONS = {"activate": activate, "cancel": cancel}
+def check(run: Run) -> str:
+    """Read the provider's own status. Changes nothing."""
+    return open_account(run)
+
+
+def fix_payment(run: Run) -> str:
+    """The provider refused the card: save a new one. State-driven like the rest, so safe to retry."""
+    status = open_account(run)
+    if status == "active":
+        return status  # an earlier attempt already fixed it
+    if status != "payment_failed":
+        raise PermanentError(f"cannot repair the payment of an account in status '{status}'")
+    with run.step("replace_card"):
+        with db.open_db() as conn:
+            card = json.loads(accounts.replace_card(conn, run.account, run.job["id"]))
+        enter_card(run, card, "Save new card")
+    status = read_status(run)
+    if status != "active":
+        raise TransientError(f"card saved but the status is '{status}'")
+    return status
+
+
+ACTIONS = {"activate": activate, "cancel": cancel, "check": check, "fix_payment": fix_payment}

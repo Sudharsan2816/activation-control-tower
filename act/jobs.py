@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 from act.config import PROVIDERS
 
+ACTIONS = ("activate", "cancel", "check", "fix_payment")
+
 
 def now_str(delta_s: float = 0) -> str:
     # Same text format as SQLite's datetime('now'), so string comparison == time comparison.
@@ -27,6 +29,8 @@ def create_job(conn: sqlite3.Connection, account_id: int, action: str, request_i
     request_id is the business reason for the job (e.g. the member's order id). A NEW
     order is a new job; a retried click on the same order is not.
     """
+    if action not in ACTIONS:
+        raise ValueError(f"unknown action {action!r}")
     key = f"{account_id}:{action}:{request_id}"
     cur = conn.execute(
         "INSERT OR IGNORE INTO jobs (id, idempotency_key, account_id, action, trace_id, options)"
@@ -35,6 +39,19 @@ def create_job(conn: sqlite3.Connection, account_id: int, action: str, request_i
     )
     job = conn.execute("SELECT * FROM jobs WHERE idempotency_key = ?", (key,)).fetchone()
     return job, cur.rowcount == 1
+
+
+def request(conn: sqlite3.Connection, account_id: int, action: str,
+            options: dict | None = None) -> tuple[sqlite3.Row, bool]:
+    """For actions that may happen many times (check, fix, cancel after a failure): returns the one
+    already waiting or running, else creates the next. So a double click is still one job."""
+    waiting = conn.execute("SELECT * FROM jobs WHERE account_id = ? AND action = ?"
+                           " AND status NOT IN ('succeeded', 'failed')", (account_id, action)).fetchone()
+    if waiting:
+        return waiting, False
+    done = conn.execute("SELECT COUNT(*) FROM jobs WHERE account_id = ? AND action = ?",
+                        (account_id, action)).fetchone()[0]
+    return create_job(conn, account_id, action, f"n{done + 1}", options)
 
 
 def claim_next(conn: sqlite3.Connection, limits: dict[str, int] | None = None) -> sqlite3.Row | None:
@@ -52,8 +69,12 @@ def claim_next(conn: sqlite3.Connection, limits: dict[str, int] | None = None) -
         " WHERE j.status IN ('running', 'waiting_human') GROUP BY a.provider")}
     candidates = conn.execute(
         "SELECT j.id, a.provider FROM jobs j JOIN provider_accounts a ON a.id = j.account_id"
-        " WHERE j.status = 'queued' OR (j.status = 'retry_wait' AND j.next_run_at <= datetime('now'))"
-        " ORDER BY j.created_at").fetchall()
+        " WHERE (j.status = 'queued' OR (j.status = 'retry_wait' AND j.next_run_at <= datetime('now')))"
+        # One job at a time per account: a check must not read the page while a cancel is changing it.
+        " AND NOT EXISTS (SELECT 1 FROM jobs k WHERE k.account_id = j.account_id"
+        "                  AND k.status IN ('running', 'waiting_human'))"
+        # What members are waiting for goes before the routine checks.
+        " ORDER BY COALESCE(json_extract(j.options, '$.auto'), 0), j.created_at, j.rowid").fetchall()
     for c in candidates:
         if busy.get(c["provider"], 0) < limits.get(c["provider"], 1):
             return conn.execute(

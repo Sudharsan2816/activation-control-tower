@@ -22,9 +22,18 @@ from providers.config import ProviderConfig
 DATA_DIR = Path(os.environ.get("ACT_DATA_DIR", "data"))
 
 
-class CaptchaSwitches(BaseModel):
+class Switches(BaseModel):
     captcha_signup: bool | None = None
     captcha_login: bool | None = None
+    redesign: bool | None = None
+    decline_cards: bool | None = None
+
+
+SWITCHES = tuple(Switches.model_fields)
+
+
+class FailPayment(BaseModel):
+    email: str
 
 
 def create_app(cfg: ProviderConfig, db_path: Path | None = None) -> FastAPI:
@@ -157,21 +166,32 @@ def create_app(cfg: ProviderConfig, db_path: Path | None = None) -> FastAPI:
     card_fields = [("card_number", "Card number", "text"), ("expiry", "Expiry (MM/YY)", "text"),
                    ("cvc", "CVC", "password"), ("name_on_card", "Name on card", "text")]
 
+    def payment_page(acct, problem: str | None = None) -> HTMLResponse:
+        # The same form starts a subscription and replaces a card that stopped working.
+        update = acct is not None and acct["status"] == "payment_failed"
+        return html("Update payment method" if update else "Payment details",
+                    (pages.error(problem) if problem else "")
+                    + pages.form("/payment", card_fields, "Save new card" if update else "Start subscription"),
+                    400 if problem else 200)
+
     @app.get("/payment", response_class=HTMLResponse)
-    def payment_form():
-        return html("Payment details", pages.form("/payment", card_fields, "Start subscription"))
+    def payment_form(request: Request):
+        with store.open_db(db_path) as conn:
+            acct = current_account(conn, request)
+        return payment_page(acct)
 
     @app.post("/payment")
     def payment(request: Request, card_number: str = Form(...), expiry: str = Form(...),
                 cvc: str = Form(...), name_on_card: str = Form(...)):
         digits = card_number.replace(" ", "")
-        if not (digits.isdigit() and len(digits) == 16):
-            return html("Payment details", pages.error("Card number must be 16 digits.")
-                        + pages.form("/payment", card_fields, "Start subscription"), 400)
         with store.open_db(db_path) as conn:
             acct = current_account(conn, request)
-            if acct is None or acct["status"] != "needs_payment":
+            if acct is None or acct["status"] not in ("needs_payment", "payment_failed"):
                 return go("/account")
+            if not (digits.isdigit() and len(digits) == 16):
+                return payment_page(acct, "Card number must be 16 digits.")
+            if store.get_setting(conn, "decline_cards"):
+                return payment_page(acct, "Your card was declined.")
             conn.execute("UPDATE accounts SET status = 'active', card_last4 = ? WHERE id = ?",
                          (digits[-4:], acct["id"]))  # last 4 only
         return go("/account")
@@ -221,7 +241,10 @@ def create_app(cfg: ProviderConfig, db_path: Path | None = None) -> FastAPI:
             f'<dt>Offer</dt><dd id="discount">{escape(acct["discount"] or "-")}</dd>'
             "</dl>"
         )
-        if acct["status"] == "active":
+        if acct["status"] == "payment_failed":
+            body += ('<p class="error">We could not charge your card. Your service is paused.</p>'
+                     '<p><a class="button" href="/payment">Update payment method</a></p>')
+        if acct["status"] in ("active", "payment_failed"):
             body += '<form method="post" action="/cancel"><button type="submit">Cancel subscription</button></form>'
         body += '<form method="post" action="/logout"><button type="submit">Log out</button></form>'
         return html("Your account", body)
@@ -230,20 +253,24 @@ def create_app(cfg: ProviderConfig, db_path: Path | None = None) -> FastAPI:
     def cancel_start(request: Request):
         with store.open_db(db_path) as conn:
             acct = current_account(conn, request)
-        if acct is None or acct["status"] != "active":
+            redesigned = store.get_setting(conn, "redesign")
+        if acct is None or acct["status"] not in ("active", "payment_failed"):
             return go("/account")
+        # 'redesign' = the provider shipped new wording overnight and told nobody.
+        accept, leave = (("Keep my plan at 50% off", "Continue to cancel") if redesigned
+                         else ("Accept offer", "No thanks, cancel my subscription"))
         return html("Before you go", (
             '<p id="retention-offer">Stay with us and get <b>50% off for the next 3 months</b>.</p>'
             '<form method="post" action="/cancel/confirm">'
-            '<button type="submit" name="choice" value="accept_offer">Accept offer</button>'
-            '<button type="submit" name="choice" value="cancel">No thanks, cancel my subscription</button>'
+            '<button type="submit" name="choice" value="accept_offer">' + accept + '</button>'
+            '<button type="submit" name="choice" value="cancel">' + leave + '</button>'
             "</form>"))
 
     @app.post("/cancel/confirm")
     def cancel_confirm(request: Request, choice: str = Form(...)):
         with store.open_db(db_path) as conn:
             acct = current_account(conn, request)
-            if acct is None or acct["status"] != "active":
+            if acct is None or acct["status"] not in ("active", "payment_failed"):
                 return go("/account")
             if choice == "accept_offer":
                 conn.execute("UPDATE accounts SET discount = '50% off for 3 months' WHERE id = ?", (acct["id"],))
@@ -315,12 +342,20 @@ def create_app(cfg: ProviderConfig, db_path: Path | None = None) -> FastAPI:
         return go("/admin")
 
     @app.post("/admin/api/settings")
-    def admin_api_settings(body: CaptchaSwitches):
+    def admin_api_settings(body: Switches):
         """JSON version, so the demo script can flip switches."""
         with store.open_db(db_path) as conn:
             for key, value in body.model_dump(exclude_none=True).items():
                 store.set_setting(conn, key, value)
-            return {k: store.get_setting(conn, k) for k in ("captcha_signup", "captcha_login")}
+            return {k: store.get_setting(conn, k) for k in SWITCHES}
+
+    @app.post("/admin/api/fail-payment")
+    def admin_fail_payment(body: FailPayment):
+        """The provider's monthly charge did not go through, so it pauses the service."""
+        with store.open_db(db_path) as conn:
+            cur = conn.execute("UPDATE accounts SET status = 'payment_failed' WHERE email = ? AND status = 'active'",
+                               (body.email.lower(),))
+        return {"changed": cur.rowcount}
 
     @app.post("/admin/outbox/redeliver")
     def admin_redeliver():

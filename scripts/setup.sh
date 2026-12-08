@@ -10,6 +10,8 @@ playwright install chromium
 cat > dev.env <<ENV
 WEBHOOK_SECRET_STREAMLY=$(python -c "import secrets; print(secrets.token_hex(32))")
 WEBHOOK_SECRET_TUNEBOX=$(python -c "import secrets; print(secrets.token_hex(32))")
+WEBHOOK_SECRET_CINEBOX=$(python -c "import secrets; print(secrets.token_hex(32))")
+WEBHOOK_SECRET_DAILYREAD=$(python -c "import secrets; print(secrets.token_hex(32))")
 PARTNER_API_KEY_TUNEBOX=$(python -c "import secrets; print(secrets.token_hex(32))")
 CONTROL_TOWER_WEBHOOK_URL=http://127.0.0.1:8000/webhooks/email
 VAULT_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")

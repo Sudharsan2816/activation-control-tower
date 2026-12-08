@@ -1,80 +1,80 @@
 # Activation Control Tower
 
-A small working model of how a subscription company can automate **account setup and
-cancellation** on provider websites reliably: idempotent jobs, signed webhooks for
-verification codes, a fast **human hand-off when a CAPTCHA appears**, session reuse so
-CAPTCHAs appear less often, and a **partner-API path** that needs no browser at all.
+A working product that **sets up, watches, repairs and cancels subscriptions** at providers you don't control.
+Members order a bundle and follow it live. A robot does the work through websites (Playwright) or partner APIs.
+The team sees every run step by step, and is asked for help only when a person is really needed.
 
-> **Ground rule.** This project never defeats CAPTCHAs: no solving services, no reading
-> challenge images, no fingerprint spoofing, no proxy rotation. The robot only *detects*
-> a wall, pauses, and a **person** solves it. Everything runs against **fake provider sites
-> built in this repo** (Streamly, Tunebox), never real ones.
+> **Ground rule.** This project never defeats CAPTCHAs: no solving services, no reading challenge images, no
+> fingerprint spoofing, no proxy rotation. The robot only *detects* a wall, pauses, and a **person** solves it.
+> Everything runs against **simulated providers built in this repo** (Streamly, Tunebox, Cinebox, Dailyread), never real ones.
 
 Built by Sudharsan V S, with Claude as a pair programmer.
 
-## What it shows
+## Run it (Linux)
 
-| Problem | What the code does |
+```bash
+bash scripts/setup.sh      # once: venv, packages, Chromium, dev.env with random secrets
+bash scripts/present.sh    # a clean system with three members, each really set up by the robot
+```
+
+| Open | What it is |
 |---|---|
-| CAPTCHA at signup/login | Detect the wall, keep the same browser open, put a hand-off in a queue; a person solves it in a **live view**; the job resumes in that browser |
-| Fewer CAPTCHAs | Save the login (`storage_state`) after activation and reuse it for cancel; per-provider concurrency limit; CAPTCHA rate measured per provider x action x new/reused session |
-| Long-term fix | Provider adapters: `browser` (Playwright) or `api` (partner API with `Idempotency-Key`) |
-| Verification codes | Provider "emails" arrive as **HMAC-signed webhooks** (timestamp checked); deduped by message id; each code claimed by exactly one job (one atomic UPDATE) |
-| No duplicate accounts or charges | One job per idempotency key; **state-driven flows**: every attempt reads the account's real status from the provider and only does the missing steps |
-| Failures | Transient (retry with exponential backoff + jitter, capped at 3) vs permanent (fail, a person looks) vs needs-a-human (hand-off) |
-| Secrets | Passwords and cards encrypted in a vault, referenced **by name**; `Secret` never prints its value; card/password fields masked in every screenshot and live-view frame |
-| Debuggability | Trace id on every log line; every step recorded with a masked screenshot; dashboard per job |
+| http://127.0.0.1:8100/ | **Member site.** Pick services, watch the setup, get sign-in details, report a problem, cancel |
+| http://127.0.0.1:8100/ops | **Operations.** Measured results, every run with its pictures, problems, hand-offs |
+| http://127.0.0.1:8100/sandbox | **Sandbox.** Plays the providers: fail a payment, refuse cards, rename buttons, turn on CAPTCHAs |
 
-## Measured in the demo run
+`present.sh --watch` shows the robot's browser, slowed down. `present.sh stop` stops everything.
+`start.sh` / `stop.sh` run the same product on ports 8000-8004 and keep the data in `data/`.
 
-| provider | action | session | CAPTCHA rate |
-|---|---|---|---|
-| streamly | cancel | new browser | 100% (1/1) |
-| streamly | cancel | **reused session** | **0%** (0/1) |
-| tunebox | activate | **partner API** | **0%** (0/1) |
+## What it solves
 
-Average time for a person to solve a hand-off: ~8 s. (Tiny sample: a demo, not a benchmark.)
+| Problem | What the product does |
+|---|---|
+| "Where is my order?" | The member sees each setup step live. The expected time is the measured median of recent setups |
+| "You said it was fixed" | A problem is **verified** only when a separate check reads the right status from the provider. A repair that merely ran without errors does not count |
+| A monthly charge fails and the service stops | Every live account is checked on a schedule. The robot finds the failure, saves a new virtual card **once**, and checks again. If that doesn't hold, a person takes over |
+| "Did it really cancel?" | It shows as cancelled only after the provider says so, with a picture of the provider's own page |
+| CAPTCHA at signup or login | Keep the browser open, let a person solve it in a live view, continue in the same browser. Saved logins make them rarer |
+| The provider renames a button | Claude picks one button from the page, code checks it is there, a person approves it, later runs reuse it |
+| A crash in the middle | Flows are **state-driven**: each attempt asks the provider where the account stands and does only the missing steps |
+| Double clicks and retries | Idempotency keys on orders and jobs, and one job at a time per account |
+| Failures nobody hears about | A failed job and its problem record are saved in one transaction |
+| Secrets | Encrypted vault, referenced by name. Card and password fields are blacked out in every picture. Numbers and emails are removed from members' messages before they are stored |
+
+## Where AI is used, and where it isn't
+
+The normal path is a script: fast, cheap, the same every time. A model makes two small decisions, both with structured output:
+which button replaced a renamed one (`act/heal.py`), and what a member's message is about (`act/triage.py`). Neither can click, pay,
+cancel or close anything by itself. With `ANTHROPIC_API_KEY` in `dev.env` Claude decides. Without it, simple offline rules do, and the page says which.
+
+```bash
+python -m evals.run            # the offline rules: 12 renamed buttons, 16 messages
+python -m evals.run --claude   # the same cases with Claude (needs a key, costs a little)
+```
+
+Offline rules today: buttons 4 right, 4 no proposal, **4 wrong**; messages 11 of 16 right. The wrong ones are why a person approves every repair.
 
 ## Layout
 
 ```
-providers/          the FAKE providers (FastAPI): signup -> code -> plan -> card -> active,
-                    login, cancel + retention offer, admin CAPTCHA switches, partner API
-act/server.py       control tower web app: code webhook, hand-off queue + live view
-act/members.py      operator page: add members, Activate / Cancel buttons, CAPTCHA switches
-act/ui.py           shared layout and styles for all pages
-act/runner.py       takes jobs, runs the browser or API adapter, retries, hand-offs, saves sessions
-act/flows.py        Playwright flows (state-driven): activate, cancel
-act/partner.py      partner-API adapter
-act/jobs.py         idempotent jobs, atomic claim with per-provider limits, backoff
-act/inbox.py        verify HMAC, dedupe, claim codes
-act/handoff.py      pause / live-view frames / apply the person's clicks / resume
-act/vault.py        encrypted secrets by name
-act/dashboard.py    success rate, CAPTCHA rate, hand-off times, per-job traces
-```
-
-## Run (Linux)
-
-```bash
-bash scripts/setup.sh      # venv, packages, Chromium, dev.env with random secrets
-bash scripts/start.sh      # control tower UI, both fake providers and the robot (runner)
-#   open http://127.0.0.1:8000/  -> Members & jobs: add a member, Activate / Cancel,
-#   toggle the CAPTCHA switches; Hand-offs: solve a wall in the live view; Dashboard: the numbers
-bash scripts/stop.sh
-bash scripts/demo.sh       # (alternative) the scripted 3-minute demo in the terminal
-pytest -q                  # 19 tests
+act/member.py    member site and portal         act/runner.py   4 workers, retries, schedules the checks
+act/ops.py       operations console             act/flows.py    Playwright: activate, cancel, check, fix_payment
+act/sandbox.py   plays the providers            act/partner.py  the same four actions over a partner API
+act/care.py      problems: found -> verified    act/jobs.py     idempotent jobs, atomic claim, limits, backoff
+act/heal.py      renamed buttons                act/handoff.py  pause, live view, resume
+act/triage.py    sorts members' messages        act/inbox.py    signed code webhooks, each code used once
+act/server.py    web app, webhook, live view    act/vault.py    encrypted secrets
+providers/       the simulated providers        evals/ tests/   evaluation cases, 36 tests (pytest -q)
 ```
 
 ## Honest limits (what I'd change for production)
 
-- **One runner, SQLite.** A job waiting for a person holds the runner. Production: Postgres,
-  several workers with leases + heartbeats, and remote browsers (e.g. a hosted browser service
-  with its own live view) so a waiting job doesn't hold a worker.
-- **Live view is screenshot polling** (about 1 frame/s) and has **no login**. Production: auth for
-  support agents (or a signed one-time link for the member) and an audit log of who solved what.
-- **Verification code** is sent as a field in the webhook; a real inbox would parse the email.
-- **Vault key in an env file.** Production: a cloud KMS / secrets manager, key rotation.
-- **Playwright traces are not kept**, because they would record typed secrets.
-- **No LLM yet.** Planned: when a provider redesigns a page and a scripted step breaks, an LLM
-  proposes one action at a time as schema-validated JSON, seeing the accessibility snapshot and
-  only the *names* of secrets, never their values.
+- **The numbers come from simulated providers on one machine.** Real sites are slower and break in more ways.
+- **No staff login.** The operations console and the live view need authentication and an audit log. The member portal is protected only by its secret link.
+- **SQLite and one runner process.** A run waiting for a person holds one of four workers. Production: Postgres, leases and heartbeats, hosted browsers.
+- **Nobody is paged.** Problems show in the console. I would send them to Slack or an on-call tool.
+- **No real card issuer or billing.** The virtual cards are fake, and members are not charged.
+- **A cancelled service can't be ordered again** by the same member yet.
+- **Page repair covers renamed buttons only**, and an approved name can't be undone from the UI.
+- **The evaluation set is small and I wrote it myself.** Real cases should come from real failures.
+- **Vault key in an env file.** Production: a cloud KMS with key rotation.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The 3-minute demo, step by step. Press Enter to go on. Run it from the project folder:
 #   bash scripts/demo.sh
-# Keep two Chrome tabs open: http://127.0.0.1:8000/ (dashboard) and http://127.0.0.1:8000/handoffs
+# Keep two Chrome tabs open: http://127.0.0.1:8000/ops (overview) and http://127.0.0.1:8000/handoffs
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,7 +32,7 @@ python -m act.cli new-account "Arun" streamly > /dev/null      # account 1: acti
 python -m act.cli activate 1 > /dev/null
 wait_for 1 activate
 switch '{"captcha_signup": true, "captcha_login": true}'         # the guards go on duty
-echo "Ready. Dashboard: http://127.0.0.1:8000/   Hand-offs: http://127.0.0.1:8000/handoffs"
+echo "Ready. Overview: http://127.0.0.1:8000/ops   Hand-offs: http://127.0.0.1:8000/handoffs"
 
 step "1. New member Priya picks Tunebox and Streamly" \
      "Tunebox has a partner API, so no browser at all. Streamly is browser-only, and it has a CAPTCHA at signup."
@@ -58,4 +58,4 @@ wait_for 1 cancel
 
 step "5. The dashboard" \
      "CAPTCHA rate: cancel with a new session 100%, reused session 0%, partner API 0%. Plus hand-off time and success per provider."
-echo "Open http://127.0.0.1:8000/  -  stop everything later with: bash scripts/stop.sh"
+echo "Open http://127.0.0.1:8000/ops  -  stop everything later with: bash scripts/stop.sh"

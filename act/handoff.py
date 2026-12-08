@@ -81,3 +81,20 @@ def wait_for_human(page: Page, handoff_id: int, timeout_s: int = TIMEOUT_S) -> b
         conn.execute("UPDATE handoffs SET status = 'expired', resolved_at = datetime('now') WHERE id = ?",
                      (handoff_id,))
     return False
+
+
+def wait_for_decision(page: Page, handoff_id: int, timeout_s: int = TIMEOUT_S) -> str:
+    """A proposed repair: show the page as it is and wait for approve / reject. No clicks are
+    passed to the page here. Returns 'resolved', 'rejected' or 'expired'."""
+    save_frame(page, handoff_id)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with db.open_db() as conn:
+            status = conn.execute("SELECT status FROM handoffs WHERE id = ?", (handoff_id,)).fetchone()["status"]
+        if status != "open":
+            return status
+        time.sleep(0.5)
+    with db.open_db() as conn:  # guarded, so an approval in the last half second still wins
+        conn.execute("UPDATE handoffs SET status = 'expired', resolved_at = datetime('now')"
+                     " WHERE id = ? AND status = 'open'", (handoff_id,))
+        return conn.execute("SELECT status FROM handoffs WHERE id = ?", (handoff_id,)).fetchone()["status"]
