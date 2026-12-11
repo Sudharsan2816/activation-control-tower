@@ -40,7 +40,7 @@ These follow from the public research. They're ideas to discuss, not claims abou
 
 | Their direction or problem | What I'd build next on this base |
 |---|---|
-| **AI Auto Cancellations** (launched June 2026: cancel services you don't use) | Usage signals → the model *suggests* a cancel → the member confirms, or gets a notice period they can stop → a cancel job with proof from the provider → an undo window. The same propose / validate / approve / verify pattern as page repair, and it fits California's auto-renewal law and FTC enforcement under ROSCA |
+| **AI Auto Cancellations** (launched June 2026: cancel services you don't use; their help centre says members are notified first, can opt out or mark "Keep active", and changes are logged) | They have the consent side. What I'd add is the execution side: a cancel job with proof read from the provider's page, a model that can only pick from what code allows, and an undo window where the provider supports it. The same propose / validate / approve / verify pattern as page repair, and it fits California's auto-renewal law and FTC enforcement under ROSCA |
 | Members are told not to change plans directly with the provider | Detect drift between the provider's state and ours on every scheduled check, and resync instead of failing |
 | Providers refuse some virtual cards; card updater networks exist | Pattern incidents (gap 8), issuer reconciliation (gap 9), account-updater enrolment |
 | The industry is moving toward partner channels and declared agents (signed agents, agent payment protocols) | Keep the adapter design: browser today, partner API or signed-agent channel tomorrow, per provider, without touching jobs, care or the console |
