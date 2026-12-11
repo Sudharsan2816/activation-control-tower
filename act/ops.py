@@ -99,7 +99,7 @@ STEP = {"open_signup": "Open the signup page", "submit_signup": "Create the acco
         "submit_login": "Log in", "read_status": "Read the status", "enter_code": "Enter the emailed code", "choose_plan": "Choose the plan",
         "pay": "Pay with the virtual card", "open_account": "Open the account page", "start_cancel": "Press cancel",
         "retention_cancel": "Refuse the offer", "retention_accept_offer": "Accept the offer", "replace_card": "Save a new card",
-        "partner_api": "Call the partner API"}
+        "partner_api": "Call the partner API", "approved": "Approved by a person"}
 
 
 @router.get("/jobs/{job_id}", response_class=HTMLResponse)
@@ -205,7 +205,9 @@ def problem_do(problem_id: int, action: Literal["check", "fix_payment", "activat
         last = conn.execute("SELECT options FROM jobs WHERE account_id = ? AND action = ? ORDER BY rowid DESC LIMIT 1",
                             (i["account_id"], action)).fetchone()
         options = json.loads(last["options"] or "{}") if last and action == "cancel" else {}  # keep the member's choice
-        jobs.request(conn, i["account_id"], action, options)
+        job, _ = jobs.request(conn, i["account_id"], action, options)
+        if job["status"] == "pending_approval":  # an AI client had asked for the same thing: this click is the approval
+            jobs.approve(conn, job["id"], "the operations console")
         care.move(conn, problem_id, "checking" if action == "check" else "fixing",
                   f"A person asked the robot to {VERB[action].lower().removesuffix(' for')} again.".replace("set up", "run the setup"))
     return RedirectResponse(f"/ops/problems/{problem_id}", status_code=303)

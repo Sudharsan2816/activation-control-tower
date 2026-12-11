@@ -95,6 +95,7 @@ STATUS = {  # status in the database -> (words on the page, colour)
     "verified": ("Verified fixed", "green"), "failed": ("Failed", "red"), "error": ("Error", "red"),
     "expired": ("Expired", "red"), "rejected": ("Rejected", "red"), "payment_failed": ("Payment failed", "red"),
     "waiting_human": ("Waiting for a person", "amber"), "needs_person": ("Needs a person", "amber"), "open": ("Open", "amber"),
+    "pending_approval": ("Waiting for approval", "amber"),
     "retry_wait": ("Retrying soon", "amber"), "running": ("Running", "blue"), "checking": ("Checking", "blue"),
     "fixing": ("Fixing", "blue"), "verifying": ("Verifying", "blue"), "queued": ("Queued", ""), "closed": ("Closed by a person", ""),
     "cancelled": ("Cancelled", ""), "none": ("Not set up", ""), "unclaimed": ("Not used", ""),

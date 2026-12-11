@@ -5,10 +5,12 @@
   python -m act.cli activate 1                      # create (or find) the activation job for account 1
   python -m act.cli cancel 1 --policy accept_offer  # cancel; policy for the retention offer
   python -m act.cli cancel 1 --fresh-session        # don't use the saved login (for the before/after demo)
+  python -m act.cli approve <job_id>                # let a job that an AI client asked for run
   python -m act.cli jobs                            # list jobs
   python -m act.cli steps <job_id>                  # the step-by-step trace of one job
 """
 import argparse
+import getpass
 
 from act import accounts, db, jobs
 
@@ -22,6 +24,7 @@ def main() -> None:
     p = sub.add_parser("cancel"); p.add_argument("account_id", type=int); p.add_argument("--request-id", default="1")
     p.add_argument("--policy", choices=["cancel", "accept_offer"], default="cancel")
     p.add_argument("--fresh-session", action="store_true")
+    p = sub.add_parser("approve"); p.add_argument("job_id")
     sub.add_parser("jobs")
     p = sub.add_parser("steps"); p.add_argument("job_id")
     args = parser.parse_args()
@@ -48,9 +51,15 @@ def main() -> None:
             job, created = jobs.create_job(conn, args.account_id, "cancel", args.request_id, options)
             print(f"{'created' if created else 'ALREADY EXISTS, not created again'}: job {job['id']} "
                   f"status={job['status']} key={job['idempotency_key']} options={job['options']}")
+        elif args.cmd == "approve":
+            try:
+                jobs.approve(conn, args.job_id, getpass.getuser())
+            except ValueError as exc:
+                raise SystemExit(f"not approved: {exc}")  # message on stderr, exit code 1
+            print(f"approved: job {args.job_id} is queued, the runner will pick it up")
         elif args.cmd == "jobs":
             for j in conn.execute("SELECT * FROM jobs ORDER BY created_at"):
-                print(f"{j['id']}  acct={j['account_id']} {j['action']:8} {j['status']:13} "
+                print(f"{j['id']}  acct={j['account_id']} {j['action']:8} {j['status']:16} "
                       f"attempts={j['attempts']}/{j['max_attempts']} result={j['result']} err={j['last_error']}")
         elif args.cmd == "steps":
             for s in conn.execute("SELECT * FROM job_steps WHERE job_id = ? ORDER BY id", (args.job_id,)):

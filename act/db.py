@@ -4,6 +4,7 @@ Stage 1 only creates the tables. Stages 2-4 fill them.
 Create it:  python -m act.db
 """
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -40,7 +41,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   account_id      INTEGER NOT NULL REFERENCES provider_accounts(id),
   action          TEXT NOT NULL,                 -- one of jobs.ACTIONS, checked in create_job
   status          TEXT NOT NULL DEFAULT 'queued'
-                  CHECK (status IN ('queued', 'running', 'waiting_human', 'retry_wait', 'succeeded', 'failed')),
+                  CHECK (status IN ('pending_approval', 'queued', 'running', 'waiting_human', 'retry_wait', 'succeeded', 'failed')),
   current_step    TEXT,                          -- the step to resume from
   attempts        INTEGER NOT NULL DEFAULT 0,
   max_attempts    INTEGER NOT NULL DEFAULT 3,
@@ -213,19 +214,20 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, de
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
 
-def _drop_action_check(path: Path) -> None:
-    """Older databases only allow 'activate' and 'cancel' jobs. SQLite can't drop a CHECK, so
-    rebuild the table the way its docs describe: new table, copy, drop, rename."""
+def _update_job_checks(path: Path) -> None:
+    """Older databases have CHECK rules on jobs that refuse today's actions and statuses. SQLite can't
+    change a CHECK, so rebuild the table the way its docs describe: new table, copy, drop, rename."""
     conn = connect(path)
     try:
-        sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'jobs'").fetchone()["sql"]
-        check = " CHECK (action IN ('activate', 'cancel'))"
-        if check not in sql:
-            return
+        old = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'jobs'").fetchone()["sql"]
+        new = old.replace(" CHECK (action IN ('activate', 'cancel'))", "")
+        new = new.replace("CHECK (status IN ('queued'", "CHECK (status IN ('pending_approval', 'queued'")
+        if new == old:
+            return  # already up to date
+        new = re.sub(r'CREATE TABLE "?jobs"?', "CREATE TABLE jobs_new", new, count=1)  # quoted after an earlier rebuild
         conn.execute("PRAGMA foreign_keys = OFF")  # other tables point at jobs while it is swapped
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            new = sql.replace(check, "").replace("CREATE TABLE jobs", "CREATE TABLE jobs_new", 1)
             conn.execute(new)
             conn.execute("INSERT INTO jobs_new SELECT * FROM jobs")
             conn.execute("DROP TABLE jobs")
@@ -247,7 +249,7 @@ def init(path: Path | None = None) -> None:
         for row in conn.execute("SELECT id FROM members WHERE token IS NULL").fetchall():
             conn.execute("UPDATE members SET token = ? WHERE id = ?", (secrets.token_urlsafe(16), row["id"]))
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS members_token ON members (token)")
-    _drop_action_check(path)
+    _update_job_checks(path)
 
 
 if __name__ == "__main__":

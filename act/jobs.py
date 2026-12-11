@@ -1,6 +1,7 @@
 """Jobs: one row per (account, action), safe to request twice, safe to retry.
 
 Lifecycle:
+  pending_approval -> queued   (only for jobs an AI client asked for: a person approves first)
   queued -> running -> succeeded
                     -> retry_wait (transient error, backoff) -> running ...
                     -> waiting_human (CAPTCHA, stage 3)
@@ -23,26 +24,29 @@ def now_str(delta_s: float = 0) -> str:
 
 
 def create_job(conn: sqlite3.Connection, account_id: int, action: str, request_id: str = "1",
-               options: dict | None = None) -> tuple[sqlite3.Row, bool]:
+               options: dict | None = None, status: str = "queued") -> tuple[sqlite3.Row, bool]:
     """Returns (job, created). The same request twice returns the SAME job, created=False.
 
     request_id is the business reason for the job (e.g. the member's order id). A NEW
     order is a new job; a retried click on the same order is not.
+    status is where a NEW job starts: 'queued', or 'pending_approval' if a person must say yes first.
     """
     if action not in ACTIONS:
         raise ValueError(f"unknown action {action!r}")
+    if status not in ("queued", "pending_approval"):  # INSERT OR IGNORE would hide a bad status, so check here
+        raise ValueError(f"a job can't start as {status!r}")
     key = f"{account_id}:{action}:{request_id}"
     cur = conn.execute(
-        "INSERT OR IGNORE INTO jobs (id, idempotency_key, account_id, action, trace_id, options)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (str(uuid.uuid4()), key, account_id, action, uuid.uuid4().hex[:16], json.dumps(options or {})),
+        "INSERT OR IGNORE INTO jobs (id, idempotency_key, account_id, action, trace_id, options, status)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (str(uuid.uuid4()), key, account_id, action, uuid.uuid4().hex[:16], json.dumps(options or {}), status),
     )
     job = conn.execute("SELECT * FROM jobs WHERE idempotency_key = ?", (key,)).fetchone()
     return job, cur.rowcount == 1
 
 
 def request(conn: sqlite3.Connection, account_id: int, action: str,
-            options: dict | None = None) -> tuple[sqlite3.Row, bool]:
+            options: dict | None = None, status: str = "queued") -> tuple[sqlite3.Row, bool]:
     """For actions that may happen many times (check, fix, cancel after a failure): returns the one
     already waiting or running, else creates the next. So a double click is still one job."""
     waiting = conn.execute("SELECT * FROM jobs WHERE account_id = ? AND action = ?"
@@ -51,7 +55,20 @@ def request(conn: sqlite3.Connection, account_id: int, action: str,
         return waiting, False
     done = conn.execute("SELECT COUNT(*) FROM jobs WHERE account_id = ? AND action = ?",
                         (account_id, action)).fetchone()[0]
-    return create_job(conn, account_id, action, f"n{done + 1}", options)
+    return create_job(conn, account_id, action, f"n{done + 1}", options, status)
+
+
+def approve(conn: sqlite3.Connection, job_id: str, by: str) -> None:
+    """A person says yes: pending_approval -> queued, with who and when in job_steps.
+    The WHERE clause is the guard: only a waiting job changes, and only the first approval counts."""
+    cur = conn.execute("UPDATE jobs SET status = 'queued', updated_at = datetime('now')"
+                       " WHERE id = ? AND status = 'pending_approval'", (job_id,))
+    if cur.rowcount == 0:
+        job = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        raise ValueError(f"job is '{job['status']}', only 'pending_approval' can be approved" if job
+                         else f"no job with id {job_id}")
+    conn.execute("INSERT INTO job_steps (job_id, step, status, detail, finished_at)"
+                 " VALUES (?, 'approved', 'ok', ?, datetime('now'))", (job_id, f"approved by {by}"))
 
 
 def claim_next(conn: sqlite3.Connection, limits: dict[str, int] | None = None) -> sqlite3.Row | None:

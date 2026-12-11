@@ -6,8 +6,10 @@ import os
 import re
 from typing import Literal
 
-import anthropic
 from pydantic import BaseModel, ConfigDict
+
+from act import llm
+from act.redact import redact
 
 log = logging.getLogger("act.triage")
 MODEL = os.environ.get("ACT_TRIAGE_MODEL", os.environ.get("ACT_HEAL_MODEL", "claude-opus-5-5"))
@@ -30,29 +32,23 @@ class Triage(BaseModel):
     category: Category
 
 
-def redact(text: str) -> str:
-    """Members paste things they should not. Emails and long numbers never leave this server."""
-    return re.sub(r"\d(?:[ -]?\d){3,}", "[number]", re.sub(r"\S+@\S+", "[email]", text))
-
-
 def by_rules(text: str) -> str:
     return next((cat for cat, pattern in RULES if re.search(pattern, text.lower())), "other")
 
 
-def ask_claude(text: str) -> str | None:
-    client = anthropic.Anthropic(timeout=10, max_retries=0)  # a member is waiting
-    resp = client.messages.parse(model=MODEL, max_tokens=2000, system=SYSTEM, output_config={"effort": "low"},
-                                 messages=[{"role": "user", "content": redact(text)}], output_format=Triage)
-    return resp.parsed_output.category if resp.parsed_output else None
+def ask_model(text: str) -> tuple[str | None, str]:
+    """Returns (category or None, model name). Raises llm.LLMError. The text is redacted first: no card numbers out."""
+    answer, model = llm.parse(SYSTEM, redact(text), Triage, MODEL, timeout=10)  # a member is waiting
+    return (answer.category if answer else None), model
 
 
 def sort(text: str) -> tuple[str, str]:
     """Returns (category, who decided)."""
-    if os.environ.get("ANTHROPIC_API_KEY"):
+    if llm.available():
         try:
-            category = ask_claude(text)
+            category, model = ask_model(text)
             if category:
-                return category, MODEL
-        except (anthropic.APIError, ValueError) as exc:
+                return category, model
+        except llm.LLMError as exc:
             log.warning("triage model call failed (%s), using the rules", type(exc).__name__)
     return by_rules(text), OFFLINE

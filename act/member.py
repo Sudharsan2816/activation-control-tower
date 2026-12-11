@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from act import accounts, care, db, jobs, triage, vault
 from act.config import PROVIDERS
+from act.redact import redact
 from act.ui import clock, icon, live, median, member_page, pill, seconds
 
 router = APIRouter()
@@ -128,6 +129,8 @@ def service_card(conn, token: str, a) -> str:
 
     if problem:
         status, text = pill(problem["status"]), f"<p><b>{care.TITLES[problem['kind']]}</b></p>{history(conn, problem)}"
+    elif "activate" in running and running["activate"]["status"] == "pending_approval":
+        status, text = pill("pending_approval"), "<p>Our team has to approve this setup before it starts.</p>"
     elif "activate" in running:
         status, text = '<span class="pill blue">Setting up</span>', progress(conn, running["activate"], a["provider"])
     elif "cancel" in running:
@@ -192,7 +195,7 @@ def password(token: str, account_id: int):
 
 @router.post("/my/{token}/{account_id}/report")
 def report(token: str, account_id: int, message: str = Form(..., max_length=500)):
-    message = triage.redact(re.sub(r"\s+", " ", message).strip())  # a pasted card number is never stored
+    message = redact(re.sub(r"\s+", " ", message).strip())  # a pasted card number is never stored
     with db.open_db() as conn:
         account = load_account(conn, token, account_id)
     if not message or account["status"] not in ("active", "payment_failed"):

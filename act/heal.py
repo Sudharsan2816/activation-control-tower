@@ -18,8 +18,9 @@ import re
 import sqlite3
 from typing import Literal
 
-import anthropic
 from pydantic import BaseModel, ConfigDict, Field
+
+from act import llm
 
 log = logging.getLogger("act.heal")
 MODEL = os.environ.get("ACT_HEAL_MODEL", "claude-opus-5-5")
@@ -49,15 +50,11 @@ class NeedsRepair(Exception):
 
 # ---------- proposing ----------
 
-def ask_claude(need: NeedsRepair) -> Proposal | None:
-    client = anthropic.Anthropic(timeout=20, max_retries=1)  # an operator is waiting: fail fast
-    resp = client.messages.parse(
-        model=MODEL, max_tokens=4000, system=SYSTEM, output_config={"effort": "low"},
-        messages=[{"role": "user", "content":
-                   f"Goal of the step: {need.goal}\nButton the script expected: {need.scripted!r}\n"
-                   f"Page heading: {need.heading!r}\nButtons on the page now: {need.buttons!r}"}],
-        output_format=Proposal)
-    return resp.parsed_output  # None if the model refused or was cut off
+def ask_model(need: NeedsRepair) -> tuple[Proposal | None, str]:
+    """Returns (proposal or None, model name). Raises llm.LLMError. None: the model refused or was cut off."""
+    prompt = (f"Goal of the step: {need.goal}\nButton the script expected: {need.scripted!r}\n"
+              f"Page heading: {need.heading!r}\nButtons on the page now: {need.buttons!r}")
+    return llm.parse(SYSTEM, prompt, Proposal, MODEL, timeout=20)  # an operator is waiting: fail fast
 
 
 def words(text: str) -> set[str]:
@@ -77,13 +74,13 @@ def match_offline(need: NeedsRepair) -> Proposal:
 
 def propose(need: NeedsRepair) -> tuple[Proposal, str]:
     """Returns (proposal, who made it). The source is always shown to the person who approves."""
-    if os.environ.get("ANTHROPIC_API_KEY"):
+    if llm.available():
         try:
-            proposal = ask_claude(need)
+            proposal, model = ask_model(need)
             if proposal is not None:
-                return proposal, MODEL
+                return proposal, model
             log.warning("model gave no usable proposal, using the offline matcher")
-        except (anthropic.APIError, ValueError) as exc:  # network, rate limit, output that fails the schema
+        except llm.LLMError as exc:  # network, rate limit, output that fails the schema
             log.warning("model call failed (%s), using the offline matcher", type(exc).__name__)
     return match_offline(need), OFFLINE
 

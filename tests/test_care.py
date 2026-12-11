@@ -135,6 +135,7 @@ def test_database_from_before_checks_existed_is_upgraded(tmp_path):
     path = tmp_path / "old.sqlite3"
     old = db.SCHEMA.replace("  action          TEXT NOT NULL,  ", "  action          TEXT NOT NULL CHECK (action IN ('activate', 'cancel')),  ")
     assert old != db.SCHEMA
+    old = old.replace("'pending_approval', ", "")
     conn = sqlite3.connect(path)
     conn.executescript(old)
     conn.executescript("""INSERT INTO members (full_name) VALUES ('M');
@@ -145,6 +146,22 @@ def test_database_from_before_checks_existed_is_upgraded(tmp_path):
     db.init(path); db.init(path)  # twice: the second run must change nothing
     with db.open_db(path) as conn:
         jobs.create_job(conn, 1, "check")
-        assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 2
+        jobs.create_job(conn, 1, "activate", "mcp", status="pending_approval")
+        assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 3
         assert conn.execute("SELECT token FROM members").fetchone()[0]
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_database_already_rebuilt_once_is_upgraded_again(tmp_path):
+    """After a rename SQLite stores CREATE TABLE "jobs" with quotes: the second rebuild must cope."""
+    path = tmp_path / "once.sqlite3"
+    db.init(path)
+    conn = sqlite3.connect(path)
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'jobs'").fetchone()[0].replace("'pending_approval', ", "")
+    conn.executescript("DROP TABLE jobs;" + sql.replace("CREATE TABLE jobs", "CREATE TABLE j2").replace('CREATE TABLE "jobs"', "CREATE TABLE j2")
+                       + ";ALTER TABLE j2 RENAME TO jobs;")
+    assert 'CREATE TABLE "jobs"' in conn.execute("SELECT sql FROM sqlite_master WHERE name = 'jobs'").fetchone()[0]
+    conn.close()
+    db.init(path)
+    with db.open_db(path) as conn:
+        assert "pending_approval" in conn.execute("SELECT sql FROM sqlite_master WHERE name = 'jobs'").fetchone()[0]

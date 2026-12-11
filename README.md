@@ -45,11 +45,11 @@ bash scripts/present.sh    # a clean system with three members, each really set 
 
 The normal path is a script: fast, cheap, the same every time. A model makes two small decisions, both with structured output:
 which button replaced a renamed one (`act/heal.py`), and what a member's message is about (`act/triage.py`). Neither can click, pay,
-cancel or close anything by itself. With `ANTHROPIC_API_KEY` in `dev.env` Claude decides. Without it, simple offline rules do, and the page says which.
+cancel or close anything by itself. With `ANTHROPIC_API_KEY` (Claude) or `GROQ_API_KEY` (Groq, `openai/gpt-oss-20b`) in `dev.env` a model decides. Without a key, simple offline rules do, and the page says which.
 
 ```bash
 python -m evals.run            # the offline rules: 12 renamed buttons, 16 messages
-python -m evals.run --claude   # the same cases with Claude (needs a key, costs a little)
+python -m evals.run --model    # the same cases with the model: Claude if ANTHROPIC_API_KEY, else Groq if GROQ_API_KEY
 ```
 
 Offline rules today: buttons 4 right, 4 no proposal, **4 wrong**; messages 11 of 16 right. The wrong ones are why a person approves every repair.

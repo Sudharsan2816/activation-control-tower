@@ -1,7 +1,7 @@
-"""How good are the two AI decisions? The same cases for the offline rules and, with a key, for Claude.
+"""How good are the two AI decisions? The same cases for the offline rules and, with a key, for the model.
 
   python -m evals.run            # rules only, free
-  python -m evals.run --claude   # also calls the Claude API once per case (needs ANTHROPIC_API_KEY, costs money)
+  python -m evals.run --model    # also calls the model once per case (ANTHROPIC_API_KEY, or GROQ_API_KEY)
 
 For repairs a WRONG button matters far more than "no proposal": a wrong one could cancel or buy something,
 no proposal only sends the run to a person. So the two are counted apart.
@@ -10,7 +10,7 @@ import argparse
 import json
 from pathlib import Path
 
-from act import heal, triage
+from act import heal, llm, triage
 
 CASES = json.loads(Path(__file__).with_name("cases.json").read_text())
 
@@ -40,10 +40,13 @@ def sort_messages(decide) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--claude", action="store_true")
+    parser.add_argument("--model", action="store_true")
     engines = [("offline rules", heal.match_offline, triage.by_rules)]
-    if parser.parse_args().claude:
-        engines.append((heal.MODEL, heal.ask_claude, triage.ask_claude))
+    if parser.parse_args().model:
+        if not llm.available():
+            raise SystemExit("set ANTHROPIC_API_KEY or GROQ_API_KEY first")
+        name = heal.MODEL if llm.provider() == "claude" else llm.GROQ_MODEL
+        engines.append((name, lambda n: heal.ask_model(n)[0], lambda t: triage.ask_model(t)[0]))
     for name, fix, sort in engines:
         print(f"{name}: renamed buttons"); r = repair(fix)
         print(f"{name}: messages"); t = sort_messages(sort)
