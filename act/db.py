@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS provider_accounts (
   card_secret     TEXT NOT NULL,                 -- vault name, e.g. 'pa/3/card'
   external_id     TEXT,                          -- the provider's account id, once known
   status          TEXT NOT NULL DEFAULT 'none',  -- none | active | payment_failed | cancelled
+  keep_active     INTEGER NOT NULL DEFAULT 0,    -- 1 = the member said: never cancel this automatically
   UNIQUE (member_id, provider)
 );
 
@@ -180,6 +181,33 @@ CREATE TABLE IF NOT EXISTS incident_events (
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Cancelling a service the member doesn't use. The rules are in autocancel.py: a notice first, the member can
+-- keep it, and it is 'cancelled' only after a separate check reads that on the provider's page.
+CREATE TABLE IF NOT EXISTS auto_cancels (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id   INTEGER NOT NULL REFERENCES provider_accounts(id),
+  reason       TEXT NOT NULL,                    -- what the member is told, e.g. 'not used for 45 days'
+  source       TEXT NOT NULL,                    -- where the signal came from: 'sandbox' here, usage data in production
+  status       TEXT NOT NULL
+               CHECK (status IN ('notified', 'kept', 'cancelling', 'verifying', 'cancelled', 'failed', 'skipped')),
+  cancel_at    TEXT NOT NULL,                    -- the notice ends here (UTC)
+  job_id       TEXT REFERENCES jobs(id),         -- the cancel job
+  check_job_id TEXT REFERENCES jobs(id),         -- the separate check that confirms it
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  decided_at   TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_auto_cancel ON auto_cancels (account_id)
+  WHERE status IN ('notified', 'cancelling', 'verifying');
+
+-- The member's activity log for one automatic cancellation.
+CREATE TABLE IF NOT EXISTS auto_cancel_events (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  auto_cancel_id INTEGER NOT NULL REFERENCES auto_cancels(id),
+  text           TEXT NOT NULL,
+  job_id         TEXT REFERENCES jobs(id),
+  created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Encrypted secrets, looked up by name (stage 2).
 CREATE TABLE IF NOT EXISTS vault_items (
   name       TEXT PRIMARY KEY,
@@ -245,6 +273,7 @@ def init(path: Path | None = None) -> None:
         conn.executescript(SCHEMA)
         _add_column_if_missing(conn, "jobs", "options", "TEXT")  # JSON, e.g. {"retention": "cancel"}
         _add_column_if_missing(conn, "jobs", "result", "TEXT")   # final provider status
+        _add_column_if_missing(conn, "provider_accounts", "keep_active", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "members", "token", "TEXT")  # the secret part of the member's portal link
         for row in conn.execute("SELECT id FROM members WHERE token IS NULL").fetchall():
             conn.execute("UPDATE members SET token = ? WHERE id = ?", (secrets.token_urlsafe(16), row["id"]))

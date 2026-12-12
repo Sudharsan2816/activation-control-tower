@@ -34,6 +34,7 @@ bash scripts/present.sh    # a clean system with three members, each really set 
 | "You said it was fixed" | A problem is **verified** only when a separate check reads the right status from the provider. A repair that merely ran without errors does not count |
 | A monthly charge fails and the service stops | Every live account is checked on a schedule. The robot finds the failure, saves a new virtual card **once**, and checks again. If that doesn't hold, a person takes over |
 | "Did it really cancel?" | It shows as cancelled only after the provider says so, with a picture of the provider's own page |
+| Cancelling services the member doesn't use | A notice first, with a **Keep active** button; then the ordinary cancel job; then a **separate** check must read "cancelled" on the provider's page. The member sees every step in a log (`act/autocancel.py`) |
 | CAPTCHA at signup or login | Keep the browser open, let a person solve it in a live view, continue in the same browser. Saved logins make them rarer |
 | The provider renames a button | Claude picks one button from the page, code checks it is there, a person approves it, later runs reuse it |
 | A crash in the middle | Flows are **state-driven**: each attempt asks the provider where the account stands and does only the missing steps |
@@ -61,10 +62,11 @@ act/member.py    member site and portal         act/runner.py   4 workers, retri
 act/ops.py       operations console             act/flows.py    Playwright: activate, cancel, check, fix_payment
 act/sandbox.py   plays the providers            act/partner.py  the same four actions over a partner API
 act/care.py      problems: found -> verified    act/jobs.py     idempotent jobs, atomic claim, limits, backoff
+act/autocancel.py  notice -> cancel -> confirmed act/mcp_server.py  MCP tools: AI clients read and ask, people approve
 act/heal.py      renamed buttons                act/handoff.py  pause, live view, resume
 act/triage.py    sorts members' messages        act/inbox.py    signed code webhooks, each code used once
 act/server.py    web app, webhook, live view    act/vault.py    encrypted secrets
-providers/       the simulated providers        evals/ tests/   evaluation cases, 36 tests (pytest -q)
+providers/       the simulated providers        evals/ tests/   evaluation cases, 65 tests (pytest -q)
 ```
 
 ## Honest limits (what I'd change for production)
@@ -73,6 +75,7 @@ providers/       the simulated providers        evals/ tests/   evaluation cases
 - **No staff login.** The operations console and the live view need authentication and an audit log. The member portal is protected only by its secret link.
 - **SQLite and one runner process.** A run waiting for a person holds one of four workers. Production: Postgres, leases and heartbeats, hosted browsers.
 - **Nobody is paged.** Problems show in the console. I would send them to Slack or an on-call tool.
+- **Nothing measures usage yet.** Automatic cancellation starts from a sandbox button. The notice, the cancel and the proof are real; the signal is not. There is no undo window either.
 - **No real card issuer or billing.** The virtual cards are fake, and members are not charged.
 - **A cancelled service can't be ordered again** by the same member yet.
 - **Page repair covers renamed buttons only**, and an approved name can't be undone from the UI.

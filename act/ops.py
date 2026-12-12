@@ -41,6 +41,15 @@ def problem_table(rows, empty: str) -> str:
         clock(i["created_at"])] for i in rows], empty)
 
 
+def cancel_table(rows) -> str:
+    def run(job_id, label):
+        return f'<a href="/jobs/{job_id}">{label}</a>' if job_id else "-"
+    return table(["Member", "Service", "Why", "Status", "Notice ends", "Cancel", "Confirmed by"], [[
+        escape(c["full_name"]), service(c["provider"]), escape(c["reason"]), pill("auto_" + c["status"]), clock(c["cancel_at"]),
+        run(c["job_id"], "the cancel run"), run(c["check_job_id"], "a separate check")] for c in rows],
+        "None planned. Sandbox → Make a service look unused.")
+
+
 @router.get("/ops", response_class=HTMLResponse)
 def overview():
     with db.open_db() as conn:
@@ -52,6 +61,8 @@ def overview():
         latest = conn.execute(JOBS + f"WHERE NOT ({ROUTINE}) ORDER BY j.updated_at DESC, j.rowid DESC LIMIT 8").fetchall()
         attention = conn.execute(PROBLEMS + "WHERE i.status = 'needs_person' ORDER BY i.id").fetchall()
         handoffs = conn.execute("SELECT COUNT(*) FROM handoffs WHERE status = 'open'").fetchone()[0]
+        planned = conn.execute("""SELECT c.*, a.provider, m.full_name FROM auto_cancels c JOIN provider_accounts a ON a.id = c.account_id
+                                  JOIN members m ON m.id = a.member_id ORDER BY c.id DESC LIMIT 8""").fetchall()
 
     setups = [j for j in done if j["action"] == "activate"]
     ok = [j for j in setups if j["status"] == "succeeded"]
@@ -78,6 +89,8 @@ def overview():
         waiting += problem_table(attention, "")
     body = f"""<h1>Overview</h1><p class="sub">Every number is measured from the runs on this system.</p>{live("numbers", numbers)}
 <h2>Needs a person</h2>{live("waiting", waiting or '<p class="muted">Nobody is needed right now.</p>')}
+<h2>Automatic cancellations</h2><p class="sub">A notice first; the member can keep the service. Cancelled only after a separate check reads it.</p>
+{live("planned", cancel_table(planned))}
 <h2>Latest runs</h2>{live("latest", job_table(latest))}
 <h2>Median setup time by service</h2>{live("times", bars, cls="card bars")}
 <h2>How often a CAPTCHA appears</h2><p class="sub">A saved login skips the login page. The partner API has no pages at all.</p>

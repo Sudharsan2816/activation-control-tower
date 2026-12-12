@@ -8,6 +8,7 @@ SESSION_DIR = DATA_DIR / "sessions"
 CONTROL_TOWER_URL = os.environ.get("CONTROL_TOWER_URL", "http://127.0.0.1:8000")
 WORKERS = int(os.environ.get("ACT_WORKERS", "4"))                 # jobs running at the same time
 CHECK_EVERY_S = int(os.environ.get("ACT_CHECK_EVERY_S", "86400"))  # how often each live account is checked
+AUTO_CANCEL_NOTICE_S = int(os.environ.get("ACT_AUTO_CANCEL_NOTICE_S", str(7 * 86400)))  # notice before an automatic cancel
 
 # adapter:        browser = drive the website (no partner API), api = partner API, so no browser and no CAPTCHA
 # max_concurrent: a job waiting for a person holds a slot, so 1 would let one CAPTCHA block everyone

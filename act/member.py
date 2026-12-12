@@ -13,7 +13,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Form, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from act import accounts, care, db, jobs, triage, vault
+from act import accounts, autocancel, care, db, jobs, triage, vault
 from act.config import PROVIDERS
 from act.redact import redact
 from act.ui import clock, icon, live, median, member_page, pill, seconds
@@ -120,15 +120,38 @@ def history(conn, incident) -> str:
     return '<ul class="log">' + "".join(f"<li>{clock(r['created_at'])}<div>{escape(r['text'])}</div></li>" for r in rows) + "</ul>"
 
 
+def cancel_log(conn, plan) -> str:
+    rows = conn.execute("SELECT * FROM auto_cancel_events WHERE auto_cancel_id = ? ORDER BY id", (plan["id"],)).fetchall()
+    return '<ul class="log">' + "".join(f"<li>{clock(r['created_at'])}<div>{escape(r['text'])}</div></li>" for r in rows) + "</ul>"
+
+
+def planned_cancel(conn, token: str, a, plan, p: dict) -> str:
+    """The notice the member sees, with the one button that stops it."""
+    if plan["status"] == "notified":
+        # The end time only, no "in 42 s": text that changes every second makes the live refresh redraw the card
+        # every second, and the Keep active button would be replaced under the member's cursor.
+        return (f'<p><b>We plan to cancel {p["name"]}</b> at {clock(plan["cancel_at"])}, '
+                f'because {escape(plan["reason"])}. That saves ${p["price"]:.2f} a month.</p>'
+                f'<form method="post" action="/my/{token}/{a["id"]}/keep"><button class="primary">Keep active</button>'
+                f' <span class="muted small">Keeps it, and we won’t cancel it automatically again.</span></form>'
+                + cancel_log(conn, plan))
+    return (f"<p>Cancelling with {p['name']}. It shows as cancelled only after a separate check reads it on "
+            f"{p['name']}’s own page.</p>" + cancel_log(conn, plan))
+
+
 def service_card(conn, token: str, a) -> str:
     p = PROVIDERS[a["provider"]]
     running = {r["action"]: r for r in conn.execute(
         "SELECT * FROM jobs WHERE account_id = ? AND status NOT IN ('succeeded', 'failed')", (a["id"],))}
     problem = care.current(conn, a["id"])
     last = conn.execute("SELECT * FROM incidents WHERE account_id = ? ORDER BY id DESC LIMIT 1", (a["id"],)).fetchone()
+    plan = autocancel.latest(conn, a["id"])
 
     if problem:
         status, text = pill(problem["status"]), f"<p><b>{care.TITLES[problem['kind']]}</b></p>{history(conn, problem)}"
+    elif plan and plan["status"] in autocancel.OPEN:
+        status = pill("cancel_soon" if plan["status"] == "notified" else "cancelling")
+        text = planned_cancel(conn, token, a, plan, p)
     elif "activate" in running and running["activate"]["status"] == "pending_approval":
         status, text = pill("pending_approval"), "<p>Our team has to approve this setup before it starts.</p>"
     elif "activate" in running:
@@ -146,9 +169,11 @@ def service_card(conn, token: str, a) -> str:
         text = ("<p>Kept, with the discount they offered.</p>" if kept else "") + proof(conn, a["id"], p)
         if last and last["status"] in care.DONE:
             text += f'<details><summary class="muted">Last problem: {care.TITLES[last["kind"]].lower()}, {pill(last["status"])}</summary>{history(conn, last)}</details>'
+        if plan:
+            text += f'<details><summary class="muted">Automatic cancellation: {pill("auto_" + plan["status"])}</summary>{cancel_log(conn, plan)}</details>'
 
     actions = ""
-    if a["status"] in ("active", "payment_failed") and "cancel" not in running:
+    if a["status"] in ("active", "payment_failed") and "cancel" not in running and not (plan and plan["status"] in autocancel.OPEN[1:]):
         base = f"/my/{token}/{a['id']}"
         offer = "" if p["adapter"] == "api" or a["status"] != "active" else (
             '<label class="opt"><input type="radio" name="policy" value="accept_offer"> Keep it if they offer a discount</label>')
@@ -217,3 +242,14 @@ def cancel(token: str, account_id: int, policy: str = Form("cancel")):
         if account["status"] in ("active", "payment_failed"):
             jobs.request(conn, account_id, "cancel", {"retention": policy})
     return RedirectResponse(f"/my/{token}", status_code=303)
+
+
+@router.post("/my/{token}/{account_id}/keep")
+def keep(token: str, account_id: int):
+    with db.open_db() as conn:
+        account = load_account(conn, token, account_id)
+        kept = autocancel.keep(conn, account["id"])
+    name = PROVIDERS[account["provider"]]["name"]
+    msg = (f"Kept. We won’t cancel {name} automatically again." if kept
+           else f"Too late to stop it: the cancellation with {name} has already started.")
+    return RedirectResponse(f"/my/{token}?msg={quote(msg)}", status_code=303)

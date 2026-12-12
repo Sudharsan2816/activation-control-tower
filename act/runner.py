@@ -13,7 +13,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from act import care, db, flows, handoff, heal, jobs, partner
+from act import autocancel, care, db, flows, handoff, heal, jobs, partner
 from act.config import CHECK_EVERY_S, CONTROL_TOWER_URL, PROVIDERS, SESSION_DIR, WORKERS
 
 log = logging.getLogger("act.runner")
@@ -48,6 +48,7 @@ def finish(job, account, outcome: str, result: str | None = None, error: str | N
         if outcome == "succeeded":
             conn.execute("UPDATE provider_accounts SET status = ? WHERE id = ?", (result, account["id"]))
         care.after_job(conn, job, account, outcome, result, error)
+        autocancel.after_job(conn, job, account, outcome, result)
     return outcome
 
 
@@ -237,8 +238,9 @@ def main() -> None:
         try:
             with db.open_db() as conn:
                 care.schedule_checks(conn)
+                autocancel.start_due(conn)  # notices that have ended become ordinary cancel jobs
         except Exception:
-            log.exception("could not schedule checks, trying again")
+            log.exception("could not schedule checks or cancellations, trying again")
         time.sleep(5)
 
 

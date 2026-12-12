@@ -25,6 +25,7 @@ export ACT_HEADLESS=1
 export CONTROL_TOWER_URL=http://127.0.0.1:8100
 export STREAMLY_URL=http://127.0.0.1:8101 TUNEBOX_URL=http://127.0.0.1:8102 CINEBOX_URL=http://127.0.0.1:8103 DAILYREAD_URL=http://127.0.0.1:8104
 export ACT_CHECK_EVERY_S=${ACT_CHECK_EVERY_S:-20}   # every account each 20 s here; once a day by default
+export ACT_AUTO_CANCEL_NOTICE_S=${ACT_AUTO_CANCEL_NOTICE_S:-60}   # notice before an automatic cancel: 60 s here, 7 days by default
 # A dev.env from before these two providers existed has no secret for them. The data is new each start, so make one.
 export WEBHOOK_SECRET_CINEBOX=${WEBHOOK_SECRET_CINEBOX:-$(python -c "import secrets; print(secrets.token_hex(32))")}
 export WEBHOOK_SECRET_DAILYREAD=${WEBHOOK_SECRET_DAILYREAD:-$(python -c "import secrets; print(secrets.token_hex(32))")}
@@ -50,7 +51,8 @@ if [ "${1:-}" = --watch ]; then  # the members above are set up fast and hidden;
   run runner_watch python -m act.runner
 fi
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then echo "AI decisions by: ${ACT_HEAL_MODEL:-claude-opus-5-5}"
-else echo "AI decisions by: the offline rules (no ANTHROPIC_API_KEY in dev.env)"; fi
+elif [ -n "${GROQ_API_KEY:-}" ]; then echo "AI decisions by: Groq, ${GROQ_MODEL:-openai/gpt-oss-20b}"
+else echo "AI decisions by: the offline rules (no ANTHROPIC_API_KEY or GROQ_API_KEY in dev.env)"; fi
 echo "Member side:  $CONTROL_TOWER_URL/"
 echo "Operations:   $CONTROL_TOWER_URL/ops"
 echo "Sandbox:      $CONTROL_TOWER_URL/sandbox"

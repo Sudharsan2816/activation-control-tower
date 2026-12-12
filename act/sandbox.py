@@ -1,5 +1,6 @@
 """The sandbox plays the PROVIDERS' side: CAPTCHAs, a renamed button, a refused card, a failed monthly charge.
 It only changes the fake provider sites. The robot is not told and has to find out by itself.
+One button is not a provider's: "Mark as unused" stands in for the usage data a real system would have.
 """
 from html import escape
 from urllib.parse import quote
@@ -8,9 +9,10 @@ import httpx
 from fastapi import APIRouter, Form, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from act import db
+from act import autocancel, db
+from act.config import AUTO_CANCEL_NOTICE_S
 from act.config import PROVIDERS
-from act.ui import layout, service, table
+from act.ui import layout, seconds, service, table
 
 router = APIRouter()
 SWITCHES = {"captcha_signup": "CAPTCHA at signup", "captcha_login": "CAPTCHA at login",
@@ -53,6 +55,10 @@ def sandbox(msg: str | None = None):
     body = f"""<h1>Sandbox</h1><p class="sub">This page plays the providers, which are simulated. The robot is not told about anything you change here.</p>
 <h2>Make a monthly charge fail</h2><form class="card row" method="post" action="/sandbox/fail-payment"><label for="acct">Whose service?</label>
 <select id="acct" name="account_id">{options}</select><button class="primary"{"" if accts else " disabled"}>Fail the charge</button></form>
+<h2>Make a service look unused</h2><p class="sub">In a real system this signal comes from usage data. It can only start a notice
+({seconds(AUTO_CANCEL_NOTICE_S)} here); the member can keep the service until it ends.</p>
+<form class="card row" method="post" action="/sandbox/mark-unused"><label for="unused">Whose service?</label>
+<select id="unused" name="account_id">{options}</select><button class="primary"{"" if accts else " disabled"}>Mark as unused</button></form>
 <h2>Change how a provider behaves</h2>{table(["Provider", *SWITCHES.values()], rows)}"""
     return layout("Sandbox", body, "/sandbox", msg)
 
@@ -80,3 +86,17 @@ def fail_payment(account_id: int = Form(...)):
         return back(f"{PROVIDERS[a['provider']]['name']} is not running.")
     return back(f"{PROVIDERS[a['provider']]['name']} paused the service. The robot will find it at its next check."
                 if changed else "That account is not active at the provider.")
+
+
+@router.post("/sandbox/mark-unused")
+def mark_unused(account_id: int = Form(...)):
+    with db.open_db() as conn:
+        a = conn.execute("SELECT * FROM provider_accounts WHERE id = ?", (account_id,)).fetchone()
+        if a is None:
+            raise HTTPException(404, "no such account")
+        try:
+            autocancel.plan(conn, account_id, "it hasn’t been used for 45 days (the sandbox says so)", "sandbox")
+        except ValueError as exc:
+            return back(f"{PROVIDERS[a['provider']]['name']}: {exc}.")
+    return back(f"{PROVIDERS[a['provider']]['name']}: the member has been told it will be cancelled in "
+                f"{seconds(AUTO_CANCEL_NOTICE_S)} unless they keep it.")
