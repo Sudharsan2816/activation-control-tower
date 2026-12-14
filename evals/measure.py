@@ -303,10 +303,10 @@ pages a person uses. The seconds are not comparable to real sites; the counts ar
 {table(["Cases", "Total", "Right", "No proposal", "Wrong"], offline_evals())}
 {END}"""
     print("\n" + report)
-    text = README.read_text()
+    text = README.read_text(encoding="utf-8")
     if START not in text or END not in text:
         sys.exit("README.md has no results markers; the report is printed above")
-    README.write_text(re.sub(re.escape(START) + ".*?" + re.escape(END), lambda _: report, text, flags=re.S))
+    README.write_text(re.sub(re.escape(START) + ".*?" + re.escape(END), lambda _: report, text, flags=re.S), encoding="utf-8")
     print("\nREADME.md updated")
 
 

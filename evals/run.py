@@ -12,7 +12,7 @@ from pathlib import Path
 
 from act import heal, llm, triage
 
-CASES = json.loads(Path(__file__).with_name("cases.json").read_text())
+CASES = json.loads(Path(__file__).with_name("cases.json").read_text(encoding="utf-8"))
 
 
 def repair(decide) -> dict:
