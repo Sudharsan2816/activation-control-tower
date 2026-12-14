@@ -15,6 +15,7 @@ Built by Sudharsan V S, with Claude as a pair programmer.
 ```bash
 bash scripts/setup.sh      # once: venv, packages, Chromium, dev.env with random secrets
 bash scripts/present.sh    # a clean system with three members, each really set up by the robot
+bash scripts/measure.sh    # optional: run every scenario and rewrite the Results section (about 3 minutes)
 ```
 
 | Open | What it is |
@@ -53,7 +54,65 @@ python -m evals.run            # the offline rules: 12 renamed buttons, 16 messa
 python -m evals.run --model    # the same cases with the model: Claude if ANTHROPIC_API_KEY, else Groq if GROQ_API_KEY
 ```
 
-Offline rules today: buttons 4 right, 4 no proposal, **4 wrong**; messages 11 of 16 right. The wrong ones are why a person approves every repair.
+The scores are under [Results](#results). The offline rules pick a wrong button in a third of the cases, which is why a person approves every repair.
+
+## Results
+
+Every number below is measured, not typed: `bash scripts/measure.sh` runs the demo's scenarios on a clean system and rewrites this section.
+
+<!-- results:start -->
+Measured on 14 December 2026 by `bash scripts/measure.sh`, in 2 minutes, on one laptop against the
+**simulated** providers (8 members, 4 workers). The scenarios are the demo's, run through the same
+pages a person uses. The seconds are not comparable to real sites; the counts are the point.
+
+**Setting up services**
+
+| Service | How | Set up | Median time |
+|---|---|---|---|
+| Streamly | website | 7 of 7 | 3 s (max 9 s) |
+| Tunebox | partner API | 7 of 7 | 3 s (max 8 s) |
+| Cinebox | website | 7 of 7 | 5 s (max 10 s) |
+| Dailyread | website | 6 of 6 | 6 s (max 10 s) |
+
+**A monthly charge fails** (the provider is changed, the robot is not told)
+
+- 8 charges failed at the provider (2 per service)
+- found by the robot's scheduled check: **8 of 8**, after 20 s (max 25 s); checks run every 30 s here
+- **verified fixed** (a new card, then a separate check read *active*): **8 of 8**, 1 s (max 2 s) from found to verified
+
+**The provider refuses every card**
+
+- 2 Cinebox charges failed while Cinebox refused every card
+- new cards the robot tried on its own: **1, 1** (one per problem, by design)
+- handed to a person instead of retrying: **2 of 2**; members told "fixed" meanwhile: **0**
+- after a person pressed *Try another new card* (provider fixed): verified **2 of 2**
+
+**CAPTCHA** (login CAPTCHA on; nobody solves it, so a hand-off waits and then expires)
+
+| Run | Runs | Met a CAPTCHA | Hand-offs | Finished |
+|---|---|---|---|---|
+| Streamly cancel, saved login | 2 | 0 of 2 | 0 | 2 of 2 |
+| Streamly cancel, new browser, must log in | 2 | 2 of 2 | 2 | 0 of 2 |
+
+**The provider renames its cancel buttons**
+
+- proposed for the first cancel: "Continue to cancel" by the offline word matcher (no LLM); approved by a person (this script)
+- later cancels on the same page: **2**, hand-offs needed: **0**
+- cancels confirmed by Streamly: **3 of 3**
+
+**Automatic cancellation**
+
+- marked unused: 3 (Cinebox, Dailyread, Tunebox), notice 15 s here (7 days by default)
+- Keep active pressed (Cinebox): cancel jobs started: **0**
+- notice ran out (Dailyread, Tunebox): cancelled and confirmed by a separate check: **2 of 2**; cancels started before the notice ended: **0**
+
+**AI decisions** (`python -m evals.run`; add `--model` to score Claude or Groq on the same cases)
+
+| Cases | Total | Right | No proposal | Wrong |
+|---|---|---|---|---|
+| Renamed buttons (offline rules) | 12 | 4 | 4 | **4** |
+| Members' messages (offline rules) | 16 | 11 | - | 5 |
+<!-- results:end -->
 
 ## Layout
 
