@@ -66,7 +66,7 @@ act/autocancel.py  notice -> cancel -> confirmed act/mcp_server.py  MCP tools: A
 act/heal.py      renamed buttons                act/handoff.py  pause, live view, resume
 act/triage.py    sorts members' messages        act/inbox.py    signed code webhooks, each code used once
 act/server.py    web app, webhook, live view    act/vault.py    encrypted secrets
-providers/       the simulated providers        evals/ tests/   evaluation cases, 65 tests (pytest -q)
+providers/       the simulated providers        evals/ tests/   evaluation cases, 67 tests (pytest -q)
 ```
 
 ## Honest limits (what I'd change for production)

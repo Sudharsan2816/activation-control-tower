@@ -45,7 +45,8 @@ def cancel_table(rows) -> str:
     def run(job_id, label):
         return f'<a href="/jobs/{job_id}">{label}</a>' if job_id else "-"
     return table(["Member", "Service", "Why", "Status", "Notice ends", "Cancel", "Confirmed by"], [[
-        escape(c["full_name"]), service(c["provider"]), escape(c["reason"]), pill("auto_" + c["status"]), clock(c["cancel_at"]),
+        escape(c["full_name"]), service(c["provider"]), escape(c["reason"]), pill("auto_" + c["status"]),
+        "-" if c["status"] == "kept" else clock(c["cancel_at"]),
         run(c["job_id"], "the cancel run"), run(c["check_job_id"], "a separate check")] for c in rows],
         "None planned. Sandbox → Make a service look unused.")
 
@@ -241,9 +242,10 @@ def problem_close(problem_id: int, note: str = Form(..., max_length=500)):
 def member_list(msg: str | None = None):
     with db.open_db() as conn:
         rows = conn.execute("""SELECT a.*, m.full_name, m.token, (SELECT MAX(updated_at) FROM jobs j WHERE j.account_id = a.id
-                               AND j.status = 'succeeded') AS seen, EXISTS (SELECT 1 FROM browser_sessions s WHERE s.account_id = a.id) AS login
+                               AND j.status = 'succeeded') AS seen, (SELECT status FROM jobs j WHERE j.account_id = a.id AND j.action = 'activate'
+                               AND j.status NOT IN ('succeeded', 'failed') LIMIT 1) AS setting_up, EXISTS (SELECT 1 FROM browser_sessions s WHERE s.account_id = a.id) AS login
                                FROM provider_accounts a JOIN members m ON m.id = a.member_id ORDER BY m.id DESC, a.id""").fetchall()
-    out = [[f'<a href="/my/{r["token"]}">{escape(r["full_name"])}</a>', service(r["provider"]), pill(r["status"]),
+    out = [[f'<a href="/my/{r["token"]}">{escape(r["full_name"])}</a>', service(r["provider"]), pill(r["setting_up"] or r["status"]),
             pill("api") if PROVIDERS[r["provider"]]["adapter"] == "api" else pill("reused") if r["login"] else "-", clock(r["seen"]),
             f'<form method="post" action="/ops/accounts/{r["id"]}/check"><button>Check now</button></form>' if r["status"] != "none" else ""]
            for r in rows]

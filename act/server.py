@@ -174,7 +174,8 @@ def repair_page(h, r) -> str:
     after = f"""<p>{ui.pill(h['status'])} <a class="btn primary" href="/jobs/{h['job_id']}">Watch the run continue</a></p>"""
     body = f"""<p><a href="/handoffs">All hand-offs</a></p>
 <h1>{h['provider'].title()} renamed a button</h1>
-<p class="sub">Nothing has been clicked. If you approve, the name is saved and later runs use it without asking.</p>
+<p class="sub">{"Nothing has been clicked. If you approve, the name is saved and later runs use it without asking."
+    if h['status'] == 'open' else "A person decided. If it was approved, later runs use the new name without asking."}</p>
 <dl class="swap card"><dt>The step must</dt><dd>{escape(r['goal'])}</dd>
 <dt>Script expected</dt><dd class="name">{escape(r['scripted'])}</dd>
 <dt>Proposed instead</dt><dd class="name">{escape(r['proposed'])}</dd>

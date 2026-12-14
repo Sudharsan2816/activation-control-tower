@@ -142,3 +142,17 @@ def test_sandbox_button_starts_a_notice_not_a_cancel(client, token):
     assert "unless they keep it" in r.text and status() == "notified"
     assert rows("SELECT * FROM jobs WHERE action = 'cancel'") == []
     assert "Automatic cancellations" in client.get("/ops").text
+
+
+def test_sandbox_names_the_member_and_keeps_the_service_selected(client, token):
+    r = client.post("/sandbox/mark-unused", data={"account_id": 1})
+    assert "Priya’s Cinebox: Priya has been told" in r.text
+    assert '<option value="1" selected>' in r.text   # the next step needs no re-picking
+    r = client.post("/sandbox/mark-unused", data={"account_id": 1})
+    assert "Priya’s Cinebox: " in r.text and "already planned" in r.text
+
+
+def test_members_page_shows_a_setup_in_progress_not_not_set_up(client):
+    client.post("/order", data={"order_id": str(uuid.uuid4()), "name": "Priya", "providers": ["cinebox"]})
+    page = client.get("/ops/members").text
+    assert "Queued" in page and "Not set up" not in page
