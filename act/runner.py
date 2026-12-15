@@ -156,11 +156,14 @@ def run_job(job) -> None:
          job["attempts"], job["max_attempts"], session_kind)
 
     outcome = "failed"
+    # A routine scheduled check always runs hidden and at full speed, even in watch mode:
+    # it opens every account in turn, and a window popping up for each would only distract.
+    routine = bool(options.get("auto"))
     with sync_playwright() as p:
         browser = p.chromium.launch(
-            headless=os.environ.get("ACT_HEADLESS", "1") == "1",
+            headless=routine or os.environ.get("ACT_HEADLESS", "1") == "1",
             executable_path=os.environ.get("ACT_BROWSER_EXECUTABLE") or None,
-            slow_mo=int(os.environ.get("ACT_SLOW_MO_MS", "0")),  # slow the robot down so people can follow it
+            slow_mo=0 if routine else int(os.environ.get("ACT_SLOW_MO_MS", "0")),  # so people can follow the robot
         )
         # A separate browser profile per job: no cookies leak between members.
         # storage_state = the saved login (cookies) of THIS account, if we have one.

@@ -52,6 +52,8 @@ class Run:
         self.options = json.loads(job["options"] or "{}")  # e.g. {"retention": "accept_offer"}
         self.session_kind = session_kind  # 'new' = fresh browser, 'reused' = saved login loaded
         self.captcha_walls = 0
+        # A routine scheduled check runs in the background at full speed; everything else at the demo pace.
+        self.type_delay_ms = 0 if self.options.get("auto") else TYPE_DELAY_MS
         self.shots = 0
 
     def url(self, path: str) -> str:
@@ -99,13 +101,14 @@ class Run:
 
 # ---------- small helpers ----------
 
-def type_into(field, text: str) -> None:
+def type_into(run: Run, field, text: str) -> None:
     """Fill a field. At demo pace, type it key by key so people can watch it being filled in."""
-    if TYPE_DELAY_MS <= 0:
+    delay = run.type_delay_ms
+    if delay <= 0:
         return field.fill(text)
     field.fill("")
     # The whole field may take longer than the usual 10 s wait, so give it its own limit.
-    field.press_sequentially(text, delay=TYPE_DELAY_MS, timeout=len(text) * TYPE_DELAY_MS + 10_000)
+    field.press_sequentially(text, delay=delay, timeout=len(text) * delay + 10_000)
 
 
 def wall_visible(page: Page) -> bool:
@@ -167,8 +170,8 @@ def signup_or_login(run: Run) -> str:
         page.goto(run.url("/signup"))
         check_captcha(run, "signup")
     with run.step("submit_signup"):
-        type_into(page.get_by_label("Email"), alias)
-        type_into(page.get_by_label("Password"), password.reveal())
+        type_into(run, page.get_by_label("Email"), alias)
+        type_into(run, page.get_by_label("Password"), password.reveal())
         submit(run, "Create account")
         check_captcha(run, "signup")  # the wall can also come back on submit
         if run.path() == "/verify":
@@ -186,8 +189,8 @@ def login(run: Run, alias: str, password: vault.Secret) -> None:
         page.goto(run.url("/login"))
         check_captcha(run, "login")
     with run.step("submit_login"):
-        type_into(page.get_by_label("Email"), alias)
-        type_into(page.get_by_label("Password"), password.reveal())
+        type_into(run, page.get_by_label("Email"), alias)
+        type_into(run, page.get_by_label("Password"), password.reveal())
         submit(run, "Log in")
         check_captcha(run, "login")
         if run.path() != "/account":
@@ -206,7 +209,7 @@ def enter_code(run: Run) -> None:
         if code is None:
             raise TransientError("no verification code arrived within 60 s")
         run.page.goto(run.url("/verify"))
-        type_into(run.page.get_by_label("Verification code"), code)
+        type_into(run, run.page.get_by_label("Verification code"), code)
         submit(run, "Verify")
         if run.path() != "/plan":
             raise TransientError(f"code was not accepted: {error_text(run)}")
@@ -224,10 +227,10 @@ def choose_plan(run: Run) -> None:
 def enter_card(run: Run, card: dict, button: str) -> None:
     page = run.page
     page.goto(run.url("/payment"))
-    type_into(page.get_by_label("Card number"), card["number"])
-    type_into(page.get_by_label("Expiry (MM/YY)"), card["expiry"])
-    type_into(page.get_by_label("CVC"), card["cvc"])
-    type_into(page.get_by_label("Name on card"), card["name"])
+    type_into(run, page.get_by_label("Card number"), card["number"])
+    type_into(run, page.get_by_label("Expiry (MM/YY)"), card["expiry"])
+    type_into(run, page.get_by_label("CVC"), card["cvc"])
+    type_into(run, page.get_by_label("Name on card"), card["name"])
     run.screenshot("payment_filled_masked")  # proof the mask works: card fields are black boxes
     submit(run, button)
     if "declined" in error_text(run):
