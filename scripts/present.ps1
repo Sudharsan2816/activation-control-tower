@@ -2,8 +2,21 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\present.ps1          (robot's browser hidden)
 #   powershell -ExecutionPolicy Bypass -File scripts\present.ps1 watch    (see the robot click, slowed down)
 #   powershell -ExecutionPolicy Bypass -File scripts\present.ps1 stop
+# Options (any mode):
+#   -Run clean         every provider behaves: no CAPTCHA, no renamed buttons, cards accepted (the default)
+#   -Run faults        after start-up, inject every fault (failed charge, refused cards, CAPTCHA, renamed buttons,
+#                      unused service) and print what the robot detects, as it detects it
+#   -TypeDelayMs 250   the robot types each field key by key, 250 ms per key (watch: 120 by default)
+#   -SlowMoMs 600      a pause before every click and key, in ms (watch: 350 by default)
+#   -CheckEveryS 30    how often the robot checks each live account (20 s; watch: 120 s, or 30 s with -Run faults)
+# e.g.  powershell -ExecutionPolicy Bypass -File scripts\present.ps1 watch -Run faults -TypeDelayMs 250
+# Inject one fault at a time while presenting:  scripts\inject.ps1 payment   (see scripts\inject.ps1)
 # Every start is a clean start, in its own data folder (demo-data\) and ports (8100-8104).
-param([string]$Mode = "")
+param([string]$Mode = "",
+      [ValidateSet("clean", "faults")][string]$Run = "clean",
+      [int]$TypeDelayMs = -1,
+      [int]$SlowMoMs = -1,
+      [int]$CheckEveryS = 0)
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $Mode = $Mode.TrimStart("-").ToLower()
@@ -85,13 +98,21 @@ Write-Host "Setting up three existing members with the real robot (about 10 s)..
 & $py -m act.seed
 if ($LASTEXITCODE -ne 0) { Write-Host "seeding failed; see demo-data\logs\runner.err.log"; exit 1 }
 
-if ($Mode -eq "watch") {   # the members above are set up fast and hidden; from here on you see the robot
+# Demo pace. The three members above were set up fast and hidden; from here on the robot runs at this pace.
+$watch = $Mode -eq "watch"
+if ($TypeDelayMs -lt 0) { $TypeDelayMs = if ($watch) { 120 } else { 0 } }
+if ($SlowMoMs -lt 0) { $SlowMoMs = if ($watch) { 350 } else { 0 } }
+if ($CheckEveryS -le 0) { $CheckEveryS = if (-not $watch) { [int]$env:ACT_CHECK_EVERY_S } elseif ($Run -eq "faults") { 30 } else { 120 } }
+if ($watch -or $TypeDelayMs -gt 0 -or $SlowMoMs -gt 0 -or $CheckEveryS -ne [int]$env:ACT_CHECK_EVERY_S) {
     $ids = @(Get-Content $pidFile | Where-Object { $_ })
-    Stop-Ours ([int]$ids[-1])
+    Stop-Ours ([int]$ids[-1])   # the runner that set up the members
     Set-Content $pidFile ($ids | Select-Object -SkipLast 1)
-    $env:ACT_HEADLESS = "0"; $env:ACT_SLOW_MO_MS = "350"; $env:ACT_CHECK_EVERY_S = "120"   # fewer windows popping up for routine checks
-    Run runner_watch @("-m", "act.runner")
+    $env:ACT_HEADLESS = if ($watch) { "0" } else { "1" }
+    $env:ACT_SLOW_MO_MS = "$SlowMoMs"; $env:ACT_TYPE_DELAY_MS = "$TypeDelayMs"; $env:ACT_CHECK_EVERY_S = "$CheckEveryS"
+    Run runner_paced @("-m", "act.runner")
 }
+Set-Content demo-data/pace.env "ACT_CHECK_EVERY_S=$CheckEveryS"   # read by scripts\inject.ps1
+Write-Host "Robot pace: $TypeDelayMs ms per key typed, $SlowMoMs ms before each action, each account checked every $CheckEveryS s"
 
 if ($env:ANTHROPIC_API_KEY) { Write-Host "AI decisions by: $(if ($env:ACT_HEAL_MODEL) { $env:ACT_HEAL_MODEL } else { 'claude-opus-5-5' })" }
 elseif ($env:GROQ_API_KEY) { Write-Host "AI decisions by: Groq, $(if ($env:GROQ_MODEL) { $env:GROQ_MODEL } else { 'openai/gpt-oss-20b' })" }
@@ -100,3 +121,12 @@ Write-Host "Member side:  $($env:CONTROL_TOWER_URL)/"
 Write-Host "Operations:   $($env:CONTROL_TOWER_URL)/ops"
 Write-Host "Sandbox:      $($env:CONTROL_TOWER_URL)/sandbox"
 Write-Host "Stop with:    powershell -ExecutionPolicy Bypass -File scripts\present.ps1 stop"
+
+if ($Run -eq "clean") {
+    & $py -m act.inject clean   # the setup above turned Streamly's CAPTCHA on; a clean run has none
+    Write-Host "Clean run. To inject a fault while presenting: powershell -ExecutionPolicy Bypass -File scripts\inject.ps1 payment"
+} else {
+    Write-Host ""
+    Write-Host "Injecting faults. Open the three pages; this window shows what the robot detects."
+    & $py -m act.inject all
+}

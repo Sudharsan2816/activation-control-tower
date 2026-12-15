@@ -43,6 +43,31 @@ To stop it:
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\present.ps1 stop
 ```
+### Clean run or fault-injected run, and the robot's typing speed
+
+| Command | What you get |
+|---|---|
+| `scripts\present.ps1 watch` | **Clean run**: every provider behaves (no CAPTCHA, buttons as scripted, cards accepted) |
+| `scripts\present.ps1 watch -Run faults` | **Fault-injected run**: after start-up every fault is injected, and the window prints what the robot detects, as it detects it |
+| `scripts\inject.ps1 payment` | Inject **one** fault into a running demo, and watch it being detected. Also `decline`, `captcha`, `rename`, `unused`, `all`, and `clean` to undo them all |
+
+Prefix each with `powershell -ExecutionPolicy Bypass -File`. The pace is set in the command:
+
+| Option | Meaning | Default |
+|---|---|---|
+| `-TypeDelayMs 250` | the robot types every field key by key, 250 ms per key, so people can read it being filled in | 120 in `watch`, else 0 |
+| `-SlowMoMs 600` | a pause before every click and key | 350 in `watch`, else 0 |
+| `-CheckEveryS 30` | how often the robot checks each live account (how soon a failed charge is found) | 20; `watch`: 120, or 30 with `-Run faults` |
+
+For example, a slow, visible, fault-injected run:
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\present.ps1 watch -Run faults -TypeDelayMs 250 -SlowMoMs 500
+```
+A good live talk: start the **clean** run, order a bundle and let people watch the fields fill in, then inject faults one by one
+with `inject.ps1` and show each detection on the Ops pages. A CAPTCHA and a renamed button wait for **you** in Ops → Hand-offs.
+On Linux the same options are `bash scripts/present.sh --watch --faults --type-delay 250 --slow-mo 500 --check-every 30`
+and `bash scripts/inject.sh payment`.
+
 To run the tests (should end with `67 passed`):
 ```powershell
 .venv\Scripts\python -m pytest -q

@@ -170,6 +170,7 @@ def refused_cards() -> list[str]:
 def captchas(streamly: list) -> list[list[str]]:
     """Streamly's login CAPTCHA is on. Cancel with the saved login, and with a new browser that must log in.
     Nobody solves the CAPTCHA: the hand-off expires, which is the honest outcome when no person answers."""
+    switch("streamly", "captcha_login", True)   # a clean demo starts with it off
     saved, fresh = streamly[:2], streamly[2:4]
     ids = []
     for a in saved:

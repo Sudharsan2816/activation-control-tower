@@ -8,6 +8,7 @@ Two ideas:
    retry after a crash never creates a second account and never pays twice.
 """
 import json
+import os
 from contextlib import contextmanager
 from urllib.parse import urlparse
 
@@ -17,6 +18,8 @@ from act import accounts, db, heal, inbox, jobs, vault
 from act.config import PROVIDERS, SCREENSHOT_DIR
 
 MAX_STATE_STEPS = 5  # never loop forever on an account state we don't understand
+# Demo pace: type each field one key at a time, this many ms per key, so an audience can follow it. 0 = fill at once.
+TYPE_DELAY_MS = int(os.environ.get("ACT_TYPE_DELAY_MS", "0"))
 
 
 class TransientError(Exception):
@@ -96,6 +99,15 @@ class Run:
 
 # ---------- small helpers ----------
 
+def type_into(field, text: str) -> None:
+    """Fill a field. At demo pace, type it key by key so people can watch it being filled in."""
+    if TYPE_DELAY_MS <= 0:
+        return field.fill(text)
+    field.fill("")
+    # The whole field may take longer than the usual 10 s wait, so give it its own limit.
+    field.press_sequentially(text, delay=TYPE_DELAY_MS, timeout=len(text) * TYPE_DELAY_MS + 10_000)
+
+
 def wall_visible(page: Page) -> bool:
     """Is a CAPTCHA wall on screen? We look for it; we never try to read or solve it."""
     wall = page.locator("#captcha-wall").or_(page.get_by_role("heading", name="Security check"))
@@ -155,8 +167,8 @@ def signup_or_login(run: Run) -> str:
         page.goto(run.url("/signup"))
         check_captcha(run, "signup")
     with run.step("submit_signup"):
-        page.get_by_label("Email").fill(alias)
-        page.get_by_label("Password").fill(password.reveal())
+        type_into(page.get_by_label("Email"), alias)
+        type_into(page.get_by_label("Password"), password.reveal())
         submit(run, "Create account")
         check_captcha(run, "signup")  # the wall can also come back on submit
         if run.path() == "/verify":
@@ -174,8 +186,8 @@ def login(run: Run, alias: str, password: vault.Secret) -> None:
         page.goto(run.url("/login"))
         check_captcha(run, "login")
     with run.step("submit_login"):
-        page.get_by_label("Email").fill(alias)
-        page.get_by_label("Password").fill(password.reveal())
+        type_into(page.get_by_label("Email"), alias)
+        type_into(page.get_by_label("Password"), password.reveal())
         submit(run, "Log in")
         check_captcha(run, "login")
         if run.path() != "/account":
@@ -194,7 +206,7 @@ def enter_code(run: Run) -> None:
         if code is None:
             raise TransientError("no verification code arrived within 60 s")
         run.page.goto(run.url("/verify"))
-        run.page.get_by_label("Verification code").fill(code)
+        type_into(run.page.get_by_label("Verification code"), code)
         submit(run, "Verify")
         if run.path() != "/plan":
             raise TransientError(f"code was not accepted: {error_text(run)}")
@@ -212,10 +224,10 @@ def choose_plan(run: Run) -> None:
 def enter_card(run: Run, card: dict, button: str) -> None:
     page = run.page
     page.goto(run.url("/payment"))
-    page.get_by_label("Card number").fill(card["number"])
-    page.get_by_label("Expiry (MM/YY)").fill(card["expiry"])
-    page.get_by_label("CVC").fill(card["cvc"])
-    page.get_by_label("Name on card").fill(card["name"])
+    type_into(page.get_by_label("Card number"), card["number"])
+    type_into(page.get_by_label("Expiry (MM/YY)"), card["expiry"])
+    type_into(page.get_by_label("CVC"), card["cvc"])
+    type_into(page.get_by_label("Name on card"), card["name"])
     run.screenshot("payment_filled_masked")  # proof the mask works: card fields are black boxes
     submit(run, button)
     if "declined" in error_text(run):
