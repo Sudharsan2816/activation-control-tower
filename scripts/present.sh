@@ -83,11 +83,12 @@ else echo "AI decisions by: the offline rules (no ANTHROPIC_API_KEY or GROQ_API_
 echo "Member side:  $CONTROL_TOWER_URL/"
 echo "Operations:   $CONTROL_TOWER_URL/ops"
 echo "Sandbox:      $CONTROL_TOWER_URL/sandbox"
+echo "Admin:        $CONTROL_TOWER_URL/admin   (tick the faults and CAPTCHAs you want, watch the terminal)"
 echo "Stop with:    bash scripts/present.sh stop"
 if [ $RUN = clean ]; then
   python -m act.inject clean   # the setup above turned Streamly's CAPTCHA on; a clean run has none
-  echo "Clean run. To inject a fault while presenting: bash scripts/inject.sh payment"
+  echo "Clean run. To inject faults while presenting, open the Admin page."
 else
-  echo; echo "Injecting faults. Open the three pages; this terminal shows what the robot detects."
+  echo; echo "Injecting faults. This terminal and the Admin page show what the robot detects."
   python -m act.inject all
 fi

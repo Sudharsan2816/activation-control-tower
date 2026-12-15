@@ -177,5 +177,6 @@ def layout(title: str, body: str, active: str = "/ops", msg: str | None = None) 
     links = "".join(f'<a href="{href}" class="{"on" if href == active else ""}">{label}'
                     f'{f"<span class=badge>{waiting[href]}</span>" if waiting.get(href) else ""}</a>' for href, label in NAV)
     head = (f'<a class="brand" href="/ops">Tower<span> operations</span></a>{live("nav", links, "nav")}'
-            f'<nav class="right"><a href="/">Member site</a><a href="/sandbox" class="{"on" if active == "/sandbox" else ""}">Sandbox</a></nav>')
+            f'<nav class="right"><a href="/">Member site</a><a href="/sandbox" class="{"on" if active == "/sandbox" else ""}">Sandbox</a>'
+            f'<a href="/admin" class="{"on" if active == "/admin" else ""}">Admin</a></nav>')
     return page(title, head, body, msg)

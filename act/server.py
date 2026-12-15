@@ -3,6 +3,7 @@ Run: uvicorn act.server:app --port 8000
 """
 import json
 import logging
+import threading
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -12,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from html import escape
 
-from act import db, handoff, heal, inbox, member, ops, sandbox, ui
+from act import admin, db, handoff, heal, inbox, member, ops, sandbox, ui
 
 log = logging.getLogger("act.inbox")
 
@@ -20,13 +21,17 @@ log = logging.getLogger("act.inbox")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init()  # create tables when the server starts
+    stop = threading.Event()   # the admin terminal: note each injected fault's progress, every second
+    threading.Thread(target=admin.follow_in_background, args=(stop,), name="admin-terminal", daemon=True).start()
     yield
+    stop.set()
 
 
 app = FastAPI(title="Activation Control Tower", lifespan=lifespan)
 app.include_router(member.router)   # "/" and "/my/{token}": what members see
 app.include_router(ops.router)      # "/ops", "/jobs/{id}", "/codes": what the team sees
 app.include_router(sandbox.router)  # "/sandbox": plays the simulated providers
+app.include_router(admin.router)    # "/admin": tick faults to inject, and a terminal of what the robot finds
 
 
 @app.post("/webhooks/email")

@@ -140,13 +140,14 @@ else { Write-Host "AI decisions by: the offline rules (no ANTHROPIC_API_KEY or G
 Write-Host "Member side:  $($env:CONTROL_TOWER_URL)/"
 Write-Host "Operations:   $($env:CONTROL_TOWER_URL)/ops"
 Write-Host "Sandbox:      $($env:CONTROL_TOWER_URL)/sandbox"
+Write-Host "Admin:        $($env:CONTROL_TOWER_URL)/admin   (tick the faults and CAPTCHAs you want, watch the terminal)"
 Write-Host "Stop with:    powershell -ExecutionPolicy Bypass -File scripts\present.ps1 stop"
 
 if ($Run -eq "clean") {
     & $py -m act.inject clean   # the setup above turned Streamly's CAPTCHA on; a clean run has none
-    Write-Host "Clean run. To inject a fault while presenting: powershell -ExecutionPolicy Bypass -File scripts\inject.ps1 payment"
+    Write-Host "Clean run. To inject faults while presenting, open the Admin page."
 } else {
     Write-Host ""
-    Write-Host "Injecting faults. Open the three pages; this window shows what the robot detects."
+    Write-Host "Injecting faults. This window and the Admin page show what the robot detects."
     & $py -m act.inject all
 }

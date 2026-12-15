@@ -23,6 +23,7 @@ bash scripts/measure.sh    # optional: run every scenario and rewrite the Result
 | http://127.0.0.1:8100/ | **Member site.** Pick services, watch the setup, get sign-in details, report a problem, cancel |
 | http://127.0.0.1:8100/ops | **Operations.** Measured results, every run with its pictures, problems, hand-offs |
 | http://127.0.0.1:8100/sandbox | **Sandbox.** Plays the providers: fail a payment, refuse cards, rename buttons, turn on CAPTCHAs |
+| http://127.0.0.1:8100/admin | **Admin.** Tick the faults and CAPTCHAs to inject, and watch a terminal of what the robot detects |
 
 `present.sh --watch` shows the robot's browser, slowed down. `present.sh stop` stops everything.
 `start.sh` / `stop.sh` run the same product on ports 8000-8004 and keep the data in `data/`.
@@ -123,9 +124,10 @@ act/sandbox.py   plays the providers            act/partner.py  the same four ac
 act/care.py      problems: found -> verified    act/jobs.py     idempotent jobs, atomic claim, limits, backoff
 act/autocancel.py  notice -> cancel -> confirmed act/mcp_server.py  MCP tools: AI clients read and ask, people approve
 act/heal.py      renamed buttons                act/handoff.py  pause, live view, resume
+act/admin.py     faults to inject, terminal     act/inject.py   the same from the command line
 act/triage.py    sorts members' messages        act/inbox.py    signed code webhooks, each code used once
 act/server.py    web app, webhook, live view    act/vault.py    encrypted secrets
-providers/       the simulated providers        evals/ tests/   evaluation cases, 67 tests (pytest -q)
+providers/       the simulated providers        evals/ tests/   evaluation cases, 72 tests (pytest -q)
 ```
 
 ## Honest limits (what I'd change for production)

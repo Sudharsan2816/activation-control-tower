@@ -51,6 +51,15 @@ powershell -ExecutionPolicy Bypass -File scripts\present.ps1 stop
 | `scripts\present.ps1 watch -Run faults` | **Fault-injected run**: after start-up every fault is injected, and the window prints what the robot detects, as it detects it |
 | `scripts\inject.ps1 payment` | Inject **one** fault into a running demo, and watch it being detected. Also `decline`, `captcha`, `rename`, `unused`, `all`, and `clean` to undo them all |
 
+**Easiest while presenting: the Admin page, http://127.0.0.1:8100/admin.** No commands needed:
+- **Inject a fault now**: tick the faults you want (a failed charge, refused cards, CAPTCHA at login, renamed buttons,
+  an unused service), choose the provider for each, press **Inject selected**.
+- **How the providers behave**: tick or untick CAPTCHA at signup/login, renamed buttons and refused cards for each
+  provider, press **Apply**. They stay that way until you change them. **Clean run** turns everything off.
+- **Terminal**: updates every second with what the robot detects and does about each fault, with the seconds since you
+  injected it. A CAPTCHA and a renamed button then wait for you in Hand-offs; a refused card in Problems.
+`inject.ps1` does the same from the command line, and its lines appear in the page's terminal too.
+
 Prefix each with `powershell -ExecutionPolicy Bypass -File`. The pace is set in the command:
 
 | Option | Meaning | Default |
@@ -68,7 +77,7 @@ with `inject.ps1` and show each detection on the Ops pages. A CAPTCHA and a rena
 On Linux the same options are `bash scripts/present.sh --watch --faults --type-delay 250 --slow-mo 500 --check-every 30`
 and `bash scripts/inject.sh payment`.
 
-To run the tests (should end with `67 passed`):
+To run the tests (should end with `72 passed`):
 ```powershell
 .venv\Scripts\python -m pytest -q
 ```
@@ -121,7 +130,7 @@ bash scripts/setup.sh
 sudo .venv/bin/playwright install-deps chromium
 ```
 
-Check that everything works (should end with `67 passed`):
+Check that everything works (should end with `72 passed`):
 ```bash
 source scripts/env.sh && pytest -q
 ```
@@ -167,6 +176,7 @@ Open these three browser tabs:
 - http://127.0.0.1:8100/ — **Member site**
 - http://127.0.0.1:8100/ops — **Operations console**
 - http://127.0.0.1:8100/sandbox — **Sandbox** (you play the providers)
+- http://127.0.0.1:8100/admin — **Admin** (tick faults and CAPTCHAs, watch the robot detect them in a terminal)
 
 When you're done:
 ```bash

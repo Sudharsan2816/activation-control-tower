@@ -208,6 +208,25 @@ CREATE TABLE IF NOT EXISTS auto_cancel_events (
   created_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Faults injected from the admin page (act/admin.py), and what the robot did about each: the admin terminal.
+CREATE TABLE IF NOT EXISTS injections (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind        TEXT NOT NULL,                     -- payment | decline | captcha | rename | unused | switch
+  label       TEXT NOT NULL,
+  account_id  INTEGER REFERENCES provider_accounts(id),
+  job_id      TEXT REFERENCES jobs(id),          -- the cancel job a captcha or rename fault started
+  after_id    INTEGER NOT NULL DEFAULT 0,        -- the account's last problem or notice before the fault
+  settled     INTEGER NOT NULL DEFAULT 0,
+  last_text   TEXT,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS injection_events (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  injection_id INTEGER NOT NULL REFERENCES injections(id),
+  text         TEXT NOT NULL,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Encrypted secrets, looked up by name (stage 2).
 CREATE TABLE IF NOT EXISTS vault_items (
   name       TEXT PRIMARY KEY,
