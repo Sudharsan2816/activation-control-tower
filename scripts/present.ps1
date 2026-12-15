@@ -32,11 +32,27 @@ function Stop-Ours([int]$id) {
     } catch { }   # already gone
 }
 
+function Get-Leftovers {
+    # Demo programs this script started earlier but no longer knows the pid of: an earlier start that was
+    # interrupted, or the real python.exe left behind when only its venv launcher was stopped.
+    if (-not $onWindows) { return @() }
+    Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
+        Where-Object { $_.CommandLine -match "uvicorn (act\.server|providers\.\w+):app --port 810[0-4]|-m act\.runner" }
+}
+
+function Port-Busy([int]$port) {
+    $c = New-Object Net.Sockets.TcpClient
+    try { $c.Connect("127.0.0.1", $port); $c.Close(); return $true } catch { return $false } finally { $c.Dispose() }
+}
+
 function Stop-Demo {
-    if (-not (Test-Path $pidFile)) { return }
-    Get-Content $pidFile | Where-Object { $_ } | ForEach-Object { Stop-Ours ([int]$_) }
-    Remove-Item -Force $pidFile
-    Start-Sleep -Seconds 1
+    if (Test-Path $pidFile) {
+        Get-Content $pidFile | Where-Object { $_ } | ForEach-Object { Stop-Ours ([int]$_) }
+        Remove-Item -Force $pidFile
+    }
+    Get-Leftovers | ForEach-Object { Stop-Ours ([int]$_.ProcessId) }
+    # A stopped server can hold its port for a few seconds while it exits: wait for that, not a fixed second.
+    for ($i = 0; $i -lt 15 -and (8100..8104 | Where-Object { Port-Busy $_ }); $i++) { Start-Sleep -Seconds 1 }
 }
 
 Stop-Demo
@@ -64,8 +80,12 @@ foreach ($k in "WEBHOOK_SECRET_CINEBOX", "WEBHOOK_SECRET_DAILYREAD") {
 $env:CONTROL_TOWER_WEBHOOK_URL = "$($env:CONTROL_TOWER_URL)/webhooks/email"
 
 foreach ($port in 8100..8104) {
-    $c = New-Object Net.Sockets.TcpClient
-    try { $c.Connect("127.0.0.1", $port); $c.Close(); Write-Host "port $port is in use by something else"; exit 1 } catch { } finally { $c.Dispose() }
+    if (Port-Busy $port) {
+        $owner = if ($onWindows) { Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 }
+        $what = if ($owner) { (Get-CimInstance Win32_Process -Filter "ProcessId = $($owner.OwningProcess)").CommandLine } else { "" }
+        Write-Host "port $port is in use by another program (pid $($owner.OwningProcess): $what). End it in Task Manager, then start again."
+        exit 1
+    }
 }
 
 if (Test-Path demo-data) { Remove-Item -Recurse -Force demo-data }
